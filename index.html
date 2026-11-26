@@ -170,6 +170,7 @@
       <button id="btnCont" class="big alt off">이어하기</button>
       <button id="btnHelp2" class="small">조작 방법</button>
     </div>
+    <p id="saveNotice" class="title-notice off" role="status"></p>
     <div class="title-gases">
       <img src="assets/art/g_o2.webp" alt="산소"><img src="assets/art/g_co2.webp" alt="이산화 탄소"><img src="assets/art/g_n2.webp" alt="질소"><img src="assets/art/g_h2.webp" alt="수소"><img src="assets/art/g_he.webp" alt="헬륨">
     </div>
@@ -178,14 +179,14 @@
   <div id="loading">섬을 만드는 중...</div>
 </div>
 
-<div id="nameForm" class="off">
-  <div class="menu-card">
-    <h2>탐험대원 등록</h2>
+<div id="nameForm" class="off" role="dialog" aria-modal="true" aria-labelledby="nameFormTitle">
+  <form class="menu-card">
+    <h2 id="nameFormTitle">탐험대원 등록</h2>
     <label>번호<input id="inNum" inputmode="numeric" maxlength="3" placeholder="예: 7"></label>
     <label>이름<input id="inName" maxlength="10" placeholder="이름을 적어요"></label>
-    <button id="btnGo" class="big">출발!</button>
+    <button id="btnGo" class="big" type="submit">출발!</button>
     <p class="tip">이름은 마지막 탐험 인증서에 들어가요.</p>
-  </div>
+  </form>
 </div>
 
 <div id="ending" class="off">

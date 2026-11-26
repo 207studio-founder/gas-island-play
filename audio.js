@@ -187,9 +187,10 @@ const VOICES = [
 ];
 
 export class Sound {
-  constructor() {
+  constructor(withStorage) {
     this.ctx = null;
-    this.on = localStorage.getItem('gasIsland_sound') !== 'off';
+    this.withStorage = withStorage;
+    this.on = withStorage((storage) => storage.getItem('gasIsland_sound')) !== 'off';
     this.cur = 0;
     this.songs = buildSongs();
     this.timer = null;
@@ -223,7 +224,7 @@ export class Sound {
   }
   setOn(on) {
     this.on = on;
-    localStorage.setItem('gasIsland_sound', on ? 'on' : 'off');
+    this.withStorage((storage) => storage.setItem('gasIsland_sound', on ? 'on' : 'off'));
     if (this.master) this.master.gain.setTargetAtTime(on ? 0.9 : 0, this.ctx.currentTime, 0.05);
   }
   // ---------- primitives ----------

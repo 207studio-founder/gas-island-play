@@ -3,14 +3,67 @@ import { Sound } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const SAVE_KEY = 'gasIsland_v1';
-const INTRO_SAVE_KEY = 'gasIsland_pendingIntro';
-const NAME_KEY = 'gasIsland_name';
-function clearSave() {
-  localStorage.removeItem(SAVE_KEY);
-  localStorage.removeItem(INTRO_SAVE_KEY);
+const isJump = params.has('jump');
+const STUDENT_SAVE_KEY = 'gasIsland_v1';
+const TEACHER_SAVE_KEY = 'gasIsland_v1_jump';
+const PENDING_INTRO_KEY = 'gasIsland_pendingIntro';
+const SAVE_KEY = isJump ? TEACHER_SAVE_KEY : STUDENT_SAVE_KEY;
+const INTRO_SAVE_KEY = isJump ? PENDING_INTRO_KEY + '_jump' : PENDING_INTRO_KEY;
+const NAME_KEY = isJump ? 'gasIsland_name_jump' : 'gasIsland_name';
+const STORAGE_NOTICE = '이 창에서는 저장이 되지 않아요. 이어하기를 하려면 개인 정보 보호(시크릿) 창이 아닌 일반 창에서 열어 주세요.';
+const BAD_SAVE_NOTICE = '저장된 기록을 불러오지 못했어요. 새로 시작해 주세요.';
+let storageAvailable = false;
+let saveWarningShown = false;
+let savingPreIntro = false;
+
+function withStorage(operation, fallback) {
+  try {
+    return operation(window.localStorage);
+  } catch {
+    return fallback;
+  }
 }
-if (params.has('reset')) clearSave();
+
+const readStorage = (key) => withStorage((storage) => storage.getItem(key), null);
+
+function probeStorage() {
+  const key = 'gasIsland_storageProbe';
+  return withStorage((storage) => {
+    storage.setItem(key, '1');
+    try {
+      return storage.getItem(key) === '1';
+    } finally {
+      storage.removeItem(key);
+    }
+  }, false);
+}
+
+function clearSave(all = false) {
+  const keys = all
+    ? [STUDENT_SAVE_KEY, TEACHER_SAVE_KEY, PENDING_INTRO_KEY, PENDING_INTRO_KEY + '_jump']
+    : [SAVE_KEY, INTRO_SAVE_KEY];
+  for (const key of keys) withStorage((storage) => storage.removeItem(key));
+  $('btnCont').classList.add('off');
+}
+
+function titleNotice(message) {
+  $('saveNotice').textContent = message;
+  $('saveNotice').classList.toggle('off', !message);
+}
+
+function persistSave(value) {
+  if (!storageAvailable) return;
+  const saved = withStorage((storage) => {
+    storage.setItem(SAVE_KEY, value);
+    if (savingPreIntro) storage.setItem(INTRO_SAVE_KEY, '1');
+    else storage.removeItem(INTRO_SAVE_KEY);
+    return true;
+  }, false);
+  if (!saved && !saveWarningShown) {
+    saveWarningShown = true;
+    onUi(10, 0, 0, '저장 공간이 없어 저장하지 못했어요.');
+  }
+}
 
 // ------------------------------------------------------------------ data
 const GAS = [
@@ -57,7 +110,7 @@ GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp`
 const canvas = $('gl');
 let R;
 try { R = new Renderer(canvas); } catch (e) { fatal('이 브라우저에서는 게임을 실행할 수 없어요.<br>크롬이나 엣지 최신 버전으로 열어 주세요.<br><small>' + e.message + '</small>'); throw e; }
-const snd = new Sound();
+const snd = new Sound(withStorage);
 let ex = null, mem = null;
 const dec = new TextDecoder();
 const str = (p, n) => dec.decode(new Uint8Array(mem.buffer, p, n));
@@ -84,8 +137,13 @@ async function boot() {
   ex.init(params.has('seed') ? (+params.get('seed') | 0) || 1 : (Math.random() * 1e9) | 0 || 1);
   $('loading').textContent = '';
   document.querySelector('[data-m="closet"]').classList.toggle('off', !ex.look_count);
-  if (localStorage.getItem(SAVE_KEY)) $('btnCont').classList.remove('off');
+  storageAvailable = probeStorage();
+  if (params.has('reset')) clearSave(true);
+  $('btnCont').classList.toggle('off', !storageAvailable || !readStorage(SAVE_KEY));
+  if (!storageAvailable) titleNotice(STORAGE_NOTICE);
   requestAnimationFrame(loop);
+  // Teacher/testing fast path, after the engine has finished booting.
+  if (params.get('auto') === '1') setTimeout(() => { state.name = '선생님'; startGame(false); }, 600);
 }
 
 // ------------------------------------------------------------------ input
@@ -115,8 +173,11 @@ const playing = () => state.started && !state.ending && !state.dexOpen && !state
 addEventListener('keydown', (e) => {
   if (state.shopOpen) { shopKeydown(e); return; }
   if (state.closetOpen) { closetKeydown(e); return; }
-  const tag = (e.target && e.target.tagName) || '';
-  if (tag === 'INPUT') { if (e.code === 'Enter') $('btnGo').click(); return; }
+  if (!$('help').classList.contains('off')) {
+    if (e.code === 'Escape') closeHelp();
+    return;
+  }
+  if (!state.started || e.target?.tagName === 'INPUT') return;
   if (state.mapOpen) {
     if (e.code === 'Tab') e.preventDefault();
     if (!e.repeat && (e.code === 'KeyM' || e.code === 'Escape')) toggleMap(false);
@@ -127,7 +188,7 @@ addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'KeyM') { toggleMap(); return; }
   if (e.code === 'Tab' || e.code === 'KeyI') { if (state.started && !state.ending) toggleDex(); return; }
-  if (e.code === 'Escape') { if (state.dexOpen) toggleDex(false); else if (!$('help').classList.contains('off')) $('help').classList.add('off'); else if (state.started && !state.ending) toggleMenu(); return; }
+  if (e.code === 'Escape') { if (state.dexOpen) toggleDex(false); else if (state.started && !state.ending) toggleMenu(); return; }
   if (state.dexOpen || state.menuOpen) return;
   if (state.itemOpen) { if (['KeyF', 'Enter', 'Space'].includes(e.code)) ItemGet.close(); return; }
   if (state.dialogOpen) { if (['KeyF', 'Enter', 'Space', 'NumpadEnter'].includes(e.code)) Dialog.advance(); return; }
@@ -376,10 +437,7 @@ function onUi(k, a, b, s) {
       clearTimeout(stampT); stampT = setTimeout(() => el.classList.remove('show'), 3600);
       break;
     }
-    case 7:
-      localStorage.setItem(SAVE_KEY, s);
-      localStorage.removeItem(INTRO_SAVE_KEY);
-      break;
+    case 7: persistSave(s); break;
     case 8: {
       const el = $('prompt');
       const txt = a === 1 ? '<kbd>F</kbd>말하기' : a === 2 ? '<kbd>F</kbd>살펴보기' : a === 3 ? '<kbd>왼쪽 클릭</kbd>기체 뿌리기' : a === 4 ? '<kbd>F</kbd>수소 충전' : '';
@@ -861,9 +919,9 @@ function closeCloset() {
   state.closetOpen = false;
   $('closet').classList.add('off');
   // Keep the pre-prologue save resumable until the intro emits its own save.
-  const pendingIntro = closet.first || localStorage.getItem(INTRO_SAVE_KEY);
+  savingPreIntro = closet.first || Boolean(readStorage(INTRO_SAVE_KEY));
   ex.save_now();
-  if (pendingIntro) localStorage.setItem(INTRO_SAVE_KEY, '1');
+  savingPreIntro = false;
   if (closet.first) startGame(false);
   else $('btnMenu').focus();
 }
@@ -1005,65 +1063,104 @@ $('menu').addEventListener('click', (e) => {
   if (m === 'resume') toggleMenu(false);
   if (m === 'dex') { toggleMenu(false); toggleDex(true); }
   if (m === 'closet') { toggleMenu(false); openCloset(); }
-  if (m === 'help') { $('help').classList.remove('off'); }
+  if (m === 'help') openHelp();
   if (m === 'sound') { snd.setOn(!snd.on); toggleMenu(true); }
   if (m === 'restart') {
     if (confirm('처음부터 다시 시작할까요? 지금까지의 탐험 기록이 지워져요.')) { clearSave(); location.reload(); }
   }
 });
-$('help').addEventListener('click', (e) => { if (e.target.dataset.m === 'closehelp' || e.target.id === 'help') $('help').classList.add('off'); });
-$('btnHelp2').onclick = () => $('help').classList.remove('off');
+function openHelp() {
+  $('help').classList.remove('off');
+  if (!state.started) $('title').inert = true;
+  document.querySelector('[data-m="closehelp"]').focus();
+}
+
+function closeHelp() {
+  $('help').classList.add('off');
+  $('title').inert = false;
+  const trigger = state.started ? document.querySelector('[data-m="help"]') : $('btnHelp2');
+  trigger.focus();
+}
+
+$('help').addEventListener('click', (e) => {
+  if (e.target.dataset.m === 'closehelp' || e.target.id === 'help') closeHelp();
+});
+$('btnHelp2').onclick = openHelp;
 
 // ------------------------------------------------------------------ title / start
 function showName(cont) {
   snd.init();
   snd.music(1);
-  const saved = JSON.parse(localStorage.getItem(NAME_KEY) || '{}');
-  $('inNum').value = saved.num || '';
-  $('inName').value = saved.name || '';
+  let saved;
+  try {
+    saved = JSON.parse(readStorage(NAME_KEY));
+  } catch {
+    // A malformed name preference should not prevent opening the form.
+  }
+  $('inNum').value = saved?.num || '';
+  $('inName').value = saved?.name || '';
   $('nameForm').classList.remove('off');
   $('nameForm').dataset.cont = cont ? '1' : '';
-  setTimeout(() => $('inName').focus(), 50);
+  $('title').inert = true;
+  $('inName').focus();
 }
 $('btnNew').onclick = () => {
-  if (localStorage.getItem(SAVE_KEY) && !confirm('새로 시작하면 이어하기 기록이 지워져요. 새로 시작할까요?')) return;
+  if (!ex) return;
+  if (storageAvailable && readStorage(SAVE_KEY) && !confirm('새로 시작하면 이어하기 기록이 지워져요. 새로 시작할까요?')) return;
   clearSave();
   showName(false);
 };
 $('btnCont').onclick = () => showName(true);
-$('btnGo').onclick = () => {
+$('nameForm').querySelector('form').addEventListener('submit', (event) => {
+  event.preventDefault();
   const name = $('inName').value.trim();
   const num = $('inNum').value.trim();
   if (!name) { $('inName').focus(); $('inName').placeholder = '이름을 꼭 적어 주세요!'; return; }
-  localStorage.setItem(NAME_KEY, JSON.stringify({ name, num }));
+  withStorage((storage) => storage.setItem(NAME_KEY, JSON.stringify({ name, num })));
   state.name = name; state.num = num;
   $('nameForm').classList.add('off');
+  $('title').inert = false;
   const cont = $('nameForm').dataset.cont === '1';
-  if (!cont && !params.has('jump') && openCloset(true)) return;
+  if (!cont && !isJump && openCloset(true)) return;
   startGame(cont);
-};
+});
+
+function restoreSave() {
+  const saved = readStorage(SAVE_KEY);
+  if (!saved) return false;
+  const bytes = new TextEncoder().encode(saved);
+  const p = ex.alloc(bytes.length);
+  new Uint8Array(mem.buffer, p, bytes.length).set(bytes);
+  return ex.load_save(p, bytes.length) === 1;
+}
+
 function startGame(cont) {
+  if (cont && !restoreSave()) {
+    titleNotice(BAD_SAVE_NOTICE);
+    $('btnCont').classList.add('off');
+    $('btnNew').focus();
+    return;
+  }
   snd.init();
   $('title').classList.add('off');
   $('hud').classList.remove('off');
   if (isTouch) $('touch').classList.remove('off');
   state.started = true;
-  const jump = params.get('jump');
-  if (jump !== null) { ex.jump(+jump); snd.music(2); }
-  else if (cont) {
-    const s = localStorage.getItem(SAVE_KEY);
-    const bytes = new TextEncoder().encode(s);
-    const p = ex.alloc(bytes.length);
-    new Uint8Array(mem.buffer, p, bytes.length).set(bytes);
-    const loaded = ex.load_save(p, bytes.length);
-    ex.start(loaded && !localStorage.getItem(INTRO_SAVE_KEY) ? 1 : 0);
-  } else ex.start(0);
+  if (cont) ex.start(readStorage(INTRO_SAVE_KEY) ? 0 : 1);
+  else if (isJump) { ex.jump(+params.get('jump')); snd.music(2); }
+  else ex.start(0);
   if (params.has('bike')) ex.debug_bike?.();
   renderHud();
   updateBikeHud();
 }
-// fast path for teachers/testing: ?jump=N skips the title
-if (params.get('auto') === '1') setTimeout(() => { state.name = '선생님'; startGame(false); }, 600);
+
+function saveOnLeave() {
+  if (ex && ex.stat(5) === 1 && ex.stat(10) === 0) ex.save_now();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveOnLeave();
+});
+addEventListener('pagehide', saveOnLeave);
 
 // ------------------------------------------------------------------ ending + card
 function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return `${m}분 ${s}초`; }
