@@ -1,0 +1,1258 @@
+import { Renderer } from './gl.js';
+import { Sound } from './audio.js';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const SAVE_KEY = 'gasIsland_v1';
+const INTRO_SAVE_KEY = 'gasIsland_pendingIntro';
+const NAME_KEY = 'gasIsland_name';
+function clearSave() {
+  localStorage.removeItem(SAVE_KEY);
+  localStorage.removeItem(INTRO_SAVE_KEY);
+}
+if (params.has('reset')) clearSave();
+
+// ------------------------------------------------------------------ data
+const GAS = [
+  { name: '산소', sym: 'O₂', c: '#48a9f2', img: 'g_o2', prop: '숨 쉬는 데 꼭 필요하고, 다른 물질이 타는 것을 도와요.', uses: ['휴대용 산소통 · 고압 산소 치료 장치', '어항 산소 발생기', '불이 잘 타도록 도와요'] },
+  { name: '이산화 탄소', sym: 'CO₂', c: '#8fa4b8', img: 'g_co2', prop: '공기보다 무거워 아래로 가라앉고, 불이 타는 것을 막아요.', uses: ['소화기 (불을 덮어 공기를 막아요)', '탄산음료의 톡 쏘는 맛'] },
+  { name: '질소', sym: 'N₂', c: '#a58be6', img: 'g_n2', prop: '식품을 신선하게 보존하고, 에어백을 채워 충격을 줄여요.', uses: ['과자 봉지 · 식품 포장', '자동차 에어백'] },
+  { name: '수소', sym: 'H₂', c: '#36c58f', img: 'g_h2', prop: '친환경 연료예요. 연료로 쓰면 물만 생겨요.', uses: ['수소 연료 전지 드론', '수소 자동차'] },
+  { name: '헬륨', sym: 'He', c: '#f26aa9', img: 'g_he', prop: '공기보다 가벼워서 위로 뜨고, 불에 타지 않아 안전해요.', uses: ['풍선', '비행선'] },
+];
+const SPARK = { name: '불꽃 점화기', sym: 'C', c: '#ff8a3d', img: 'i_spark', prop: 'C를 누르면 불꽃이 튀어요. 산소를 만나면 펑! 수소를 만나면 쾅!', uses: ['C: 불꽃 튀기기', '산소 + 불꽃 = 펑!', '수소 + 불꽃 = 쾅!'] };
+// stamp index -> [gas, use index]
+const STAMPS = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [2, 0], [2, 1], [3, 0], [3, 1], [4, 0], [4, 1]];
+const CARD = [
+  { title: '활활 산소 씨', line: '나는 숨 쉬는 데 꼭 필요해!\n불이 잘 타도록 도와주기도 하지.' },
+  { title: '톡톡 이산화 탄소 씨', line: '나는 공기보다 무거워서 아래로 가라앉아.\n불을 끄고, 탄산음료를 톡 쏘게 해!' },
+  { title: '빵빵 질소 씨', line: '나는 과자를 신선하게 지키고,\n에어백 속에서 너를 보호해!' },
+  { title: '반짝 수소 씨', line: '나는 친환경 연료야.\n나를 연료로 쓰면 물만 남아!' },
+  { title: '둥실둥실 헬륨 씨', line: '나는 공기보다 가벼워서\n풍선과 비행선을 하늘로 띄워!' },
+];
+const SPK = [
+  { n: '후후', img: 'p_huhu', c: '#7fc8f0' },
+  { n: '고래 선장', img: 'p_captain', c: '#2f4a8a' },
+  { n: '하나 의사', img: 'p_doctor', c: '#3fa7d6' },
+  { n: '불끄미 대장', img: 'p_chief', c: '#e0573a' },
+  { n: '톡톡 사장', img: 'p_soda', c: '#e8423f' },
+  { n: '바삭 할머니', img: 'p_grandma', c: '#8f78d4' },
+  { n: '발명가 수아', img: 'p_inventor', c: '#3f9a4a' },
+  { n: '둥실 할아버지', img: 'p_balloon', c: '#f26aa9' },
+  { n: '광부 돌쇠', img: 'p_miner', c: '#c9a227' },
+  { n: '어부 아저씨', img: null, c: '#3f6fa8', i: '어' },
+  { n: '새롬', img: null, c: '#f26d8a', i: '새' },
+  { n: '다온', img: null, c: '#4f8fd6', i: '다' },
+  { n: '하람', img: null, c: '#d9a520', i: '하' },
+  { n: '', img: null, c: '#b98a4e', i: '', sign: true },
+  { n: '정비공 볼트', img: null, c: '#586387', i: '볼' },
+  { n: '잡화점 주인 모아', img: null, c: '#297b78', i: '모' },
+  { n: '옷가게 주인 실비', img: null, c: '#97517d', i: '실' },
+];
+// preload portraits
+SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp`; } });
+GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp`; });
+
+// ------------------------------------------------------------------ engine
+const canvas = $('gl');
+let R;
+try { R = new Renderer(canvas); } catch (e) { fatal('이 브라우저에서는 게임을 실행할 수 없어요.<br>크롬이나 엣지 최신 버전으로 열어 주세요.<br><small>' + e.message + '</small>'); throw e; }
+const snd = new Sound();
+let ex = null, mem = null;
+const dec = new TextDecoder();
+const str = (p, n) => dec.decode(new Uint8Array(mem.buffer, p, n));
+const state = { started: false, paused: false, dialogOpen: false, itemOpen: false, dexOpen: false, mapOpen: false, closetOpen: false, shopOpen: false, menuOpen: false, ending: false, low: { w: 320, h: 180, scale: 4 }, gases: 0, sel: 0, stamps: 0, bubbles: 0, coins: 0, iron: 0, hearts: 6, maxh: 6, mapId: 0 };
+
+function fatal(html) { const f = $('fatal'); f.innerHTML = html; f.classList.remove('off'); }
+
+const imports = {
+  env: {
+    js_log: (p, n) => console.log('[wasm]', str(p, n)),
+    js_say: (s, p, n) => Dialog.say(s, str(p, n)),
+    js_ui: (k, a, b, p, n) => onUi(k, a, b, str(p, n)),
+    js_sfx: (id, v, pi) => snd.sfx(id, v, pi),
+    js_music: (id) => snd.music(id),
+  },
+};
+
+async function boot() {
+  const res = await fetch('game.wasm');
+  const buf = await res.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(buf, imports);
+  ex = instance.exports;
+  mem = ex.memory;
+  ex.init(params.has('seed') ? (+params.get('seed') | 0) || 1 : (Math.random() * 1e9) | 0 || 1);
+  $('loading').textContent = '';
+  document.querySelector('[data-m="closet"]').classList.toggle('off', !ex.look_count);
+  if (localStorage.getItem(SAVE_KEY)) $('btnCont').classList.remove('off');
+  requestAnimationFrame(loop);
+}
+
+// ------------------------------------------------------------------ input
+const keys = new Set();
+const K = { up: 1, down: 2, left: 4, right: 8, a: 16, dodge: 32, sprint: 64, rotl: 256, rotr: 512, spark: 32768, gas: 65536, self: 131072, bike: 262144 };
+const KEYMAP = {
+  ArrowUp: K.up, KeyW: K.up, ArrowDown: K.down, KeyS: K.down, ArrowLeft: K.left, KeyA: K.left, ArrowRight: K.right, KeyD: K.right,
+  KeyF: K.a, Enter: K.a, NumpadEnter: K.a,
+  Space: K.dodge, ShiftLeft: K.sprint, ShiftRight: K.sprint,
+  KeyQ: K.rotl, KeyR: K.rotr,
+  KeyX: K.gas, KeyC: K.spark, KeyE: K.self, KeyB: K.bike,
+  Digit1: 1024, Digit2: 2048, Digit3: 4096, Digit4: 8192, Digit5: 16384,
+  Numpad1: 1024, Numpad2: 2048, Numpad3: 4096, Numpad4: 8192, Numpad5: 16384,
+};
+let touchBits = 0;
+let latchBits = 0; // presses that happened since the last frame (so quick taps are never lost)
+let mouseBits = 0;
+const mouse = { x: 0, y: 0, in: false };
+const joy = { x: 0, y: 0 };
+function keyBits() {
+  let b = touchBits | latchBits | mouseBits;
+  for (const k of keys) b |= KEYMAP[k] || 0;
+  latchBits = 0;
+  return b;
+}
+const playing = () => state.started && !state.ending && !state.dexOpen && !state.mapOpen && !state.menuOpen && !state.itemOpen && !state.closetOpen && !state.shopOpen;
+addEventListener('keydown', (e) => {
+  if (state.shopOpen) { shopKeydown(e); return; }
+  if (state.closetOpen) { closetKeydown(e); return; }
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT') { if (e.code === 'Enter') $('btnGo').click(); return; }
+  if (state.mapOpen) {
+    if (e.code === 'Tab') e.preventDefault();
+    if (!e.repeat && (e.code === 'KeyM' || e.code === 'Escape')) toggleMap(false);
+    return;
+  }
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
+  snd.init();
+  if (e.repeat) return;
+  if (e.code === 'KeyM') { toggleMap(); return; }
+  if (e.code === 'Tab' || e.code === 'KeyI') { if (state.started && !state.ending) toggleDex(); return; }
+  if (e.code === 'Escape') { if (state.dexOpen) toggleDex(false); else if (!$('help').classList.contains('off')) $('help').classList.add('off'); else if (state.started && !state.ending) toggleMenu(); return; }
+  if (state.dexOpen || state.menuOpen) return;
+  if (state.itemOpen) { if (['KeyF', 'Enter', 'Space'].includes(e.code)) ItemGet.close(); return; }
+  if (state.dialogOpen) { if (['KeyF', 'Enter', 'Space', 'NumpadEnter'].includes(e.code)) Dialog.advance(); return; }
+  keys.add(e.code);
+  latchBits |= KEYMAP[e.code] || 0;
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => { keys.clear(); mouseBits = 0; });
+// mouse: aim with the cursor, left = gas gun, right = spark, wheel = zoom
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true; } });
+canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') mouse.in = false; });
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'mouse') return;
+  snd.init();
+  mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
+  if (state.itemOpen) { ItemGet.close(); return; }
+  if (state.dialogOpen) { Dialog.advance(); return; }
+  if (!playing()) return;
+  const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0;
+  if (!bit) return;
+  canvas.setPointerCapture(e.pointerId);
+  mouseBits |= bit; latchBits |= bit;
+});
+const mouseUp = (e) => { if (e.pointerType !== 'mouse') return; const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0; mouseBits &= ~bit; };
+canvas.addEventListener('pointerup', mouseUp);
+canvas.addEventListener('pointercancel', () => { mouseBits = 0; });
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (ex && state.started) ex.zoom_by(e.deltaY > 0 ? 1.08 : 1 / 1.08); }, { passive: false });
+function sendAim() {
+  if (!ex) return;
+  const r = canvas.getBoundingClientRect();
+  const lw = state.low.w, lh = state.low.h;
+  const x = (mouse.x - r.left) / r.width * lw - lw / 2;
+  const y = (mouse.y - r.top) / r.height * lh - lh / 2;
+  ex.aim(x, y, mouse.in && playing() && !state.dialogOpen ? 1 : 0);
+  document.body.classList.toggle('aiming', mouse.in && playing() && !state.dialogOpen);
+}
+
+// touch controls
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (isTouch) document.body.classList.add('touch');
+function setupTouch() {
+  const stick = $('stick'), knob = $('knob');
+  let sid = null, cx = 0, cy = 0;
+  const R0 = 60;
+  const move = (x, y) => {
+    let dx = x - cx, dy = y - cy;
+    const l = Math.hypot(dx, dy);
+    if (l > R0) { dx *= R0 / l; dy *= R0 / l; }
+    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+    const nx = dx / R0, ny = dy / R0;
+    const m = Math.hypot(nx, ny);
+    joy.x = m < 0.18 ? 0 : nx; joy.y = m < 0.18 ? 0 : ny;
+  };
+  stick.addEventListener('pointerdown', (e) => {
+    snd.init();
+    sid = e.pointerId; stick.setPointerCapture(sid);
+    const r = stick.getBoundingClientRect(); cx = r.left + r.width / 2; cy = r.top + r.height / 2;
+    move(e.clientX, e.clientY);
+  });
+  stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) move(e.clientX, e.clientY); });
+  const reset = () => { sid = null; joy.x = joy.y = 0; knob.style.transform = ''; };
+  const end = (e) => { if (e.pointerId === sid) reset(); };
+  stick.addEventListener('pointerup', end); stick.addEventListener('pointercancel', end);
+  const btn = (el, bit, onDown) => {
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); snd.init(); el.setPointerCapture(e.pointerId); if (onDown && onDown()) return; touchBits |= bit; latchBits |= bit; });
+    const up = () => { touchBits &= ~bit; };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+  };
+  btn($('tA'), K.a, () => { if (state.itemOpen) { ItemGet.close(); return true; } if (state.dialogOpen) { Dialog.advance(); return true; } return false; });
+  btn($('tB'), K.gas, () => state.itemOpen);
+  btn($('tSw'), 0, () => { cycleGas(); return true; });
+  btn($('tC'), K.spark);
+  btn($('tBike'), K.bike);
+  if ($('tD')) btn($('tD'), K.dodge);
+  return reset;
+}
+const resetStick = setupTouch();
+function cycleGas() {
+  for (let k = 1; k <= 5; k++) {
+    const g = (state.sel + k) % 5;
+    if (state.gases & (1 << g)) { latchBits |= 1024 << g; return; }
+  }
+}
+
+// tap on dialog/item to advance
+$('dialog').addEventListener('pointerdown', (e) => { e.preventDefault(); snd.init(); Dialog.advance(); });
+$('itemget').addEventListener('pointerdown', (e) => { e.preventDefault(); ItemGet.close(); });
+
+// ------------------------------------------------------------------ dialog
+const Dialog = {
+  full: '', shown: 0, spk: 0, typing: false, acc: 0, waiting: false,
+  say(spk, text) {
+    const s = SPK[spk] || SPK[13];
+    this.spk = spk; this.full = text; this.shown = 0; this.typing = true; this.waiting = true;
+    state.dialogOpen = true;
+    const d = $('dialog');
+    d.classList.remove('off');
+    $('dlgName').textContent = s.n;
+    $('dlgName').style.background = s.c;
+    const pt = $('dlgPortrait');
+    pt.classList.toggle('sign', !!s.sign);
+    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
+    else { $('dlgImg').style.display = 'none'; $('dlgInitial').textContent = s.i || ''; pt.style.background = s.sign ? '#e8d2a6' : s.c; }
+    if (s.sign) { $('dlgInitial').innerHTML = '<svg width="70" height="70" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="7" fill="#c9965a" stroke="#7a5230"/><rect x="7" y="10" width="2" height="5" fill="#7a5230"/><rect x="4" y="5" width="8" height="1" fill="#7a5230"/><rect x="4" y="7" width="6" height="1" fill="#7a5230"/></svg>'; }
+    $('dlgText').textContent = '';
+    $('dlgNext').classList.remove('show');
+    pt.classList.add('talk');
+  },
+  tick(dt) {
+    if (!this.typing) return;
+    this.acc += dt * 38;
+    let changed = false;
+    while (this.acc >= 1 && this.shown < this.full.length) {
+      this.acc -= 1;
+      const ch = this.full[this.shown++];
+      changed = true;
+      if (!SPK[this.spk]?.sign && this.shown % 2 === 1 && /[가-힣A-Za-z0-9]/.test(ch)) snd.voice(this.spk, ch);
+    }
+    if (changed) $('dlgText').textContent = this.full.slice(0, this.shown);
+    if (this.shown >= this.full.length) this.finish();
+  },
+  finish() {
+    this.typing = false;
+    this.shown = this.full.length;
+    $('dlgText').textContent = this.full;
+    $('dlgNext').classList.add('show');
+    $('dlgPortrait').classList.remove('talk');
+  },
+  advance() {
+    if (!state.dialogOpen) return;
+    if (this.typing) { this.finish(); return; }
+    if (!this.waiting) return;
+    this.waiting = false;
+    snd.sfx(41);
+    $('dlgNext').classList.remove('show');
+    ex.dialog_next();
+  },
+  close() {
+    state.dialogOpen = false;
+    this.typing = false; this.waiting = false;
+    $('dialog').classList.add('off');
+  },
+};
+
+// ------------------------------------------------------------------ item get
+const ItemGet = {
+  open(g) {
+    const d = g >= 5 ? SPARK : GAS[g];
+    state.itemOpen = true;
+    Dialog.close();
+    $('igImg').src = `assets/art/${d.img}.webp`;
+    document.querySelector('.ig-top').textContent = g >= 5 ? '새 도구를 얻었다!' : '기체 캡슐을 얻었다!';
+    $('igName').textContent = d.name;
+    $('igSym').textContent = d.sym;
+    $('igSym').style.background = d.c;
+    $('igProp').textContent = d.prop;
+    $('igUses').innerHTML = d.uses.map((u) => `<span>${u}</span>`).join('');
+    document.querySelector('.ig-card').style.borderColor = d.c;
+    $('itemget').classList.remove('off');
+    snd.jingle('item');
+    this.t0 = performance.now();
+  },
+  close() {
+    if (!state.itemOpen || performance.now() - this.t0 < 700) return;
+    state.itemOpen = false;
+    $('itemget').classList.add('off');
+    ex.dialog_next();
+  },
+};
+
+// ------------------------------------------------------------------ HUD
+const heartSvg = (fill) => {
+  const c = fill === 2 ? '#ff4f6d' : fill === 1 ? 'url(#hh)' : '#3a3550';
+  return `<svg viewBox="0 0 13 12" shape-rendering="crispEdges"><defs><linearGradient id="hh"><stop offset="50%" stop-color="#ff4f6d"/><stop offset="50%" stop-color="#3a3550"/></linearGradient></defs><path d="M2 0h3v1h1v1h1V1h1V0h3v1h1v1h1v4h-1v1h-1v1h-1v1h-1v1h-1v1h-1v1H6v-1H5v-1H4V9H3V8H2V7H1V6H0V2h1V1h1z" fill="#2b2a3d"/><path d="M2 1h3v1h1v1h1V2h1V1h3v1h1v4h-1v1h-1v1h-1v1h-1v1H8v1H5v-1H4V9H3V8H2V7H1V2h1z" fill="${c}"/><rect x="2" y="2" width="2" height="1" fill="#fff" opacity=".7"/></svg>`;
+};
+function renderHud() {
+  let h = '';
+  for (let i = 0; i < state.maxh / 2; i++) {
+    const v = state.hearts - i * 2;
+    h += heartSvg(v >= 2 ? 2 : v === 1 ? 1 : 0);
+  }
+  $('hearts').innerHTML = h;
+  let g = '';
+  GAS.forEach((d, i) => {
+    const has = state.gases & (1 << i);
+    const sel = has && state.sel === i;
+    g += `<div class="gslot ${has ? '' : 'locked'} ${sel ? 'sel' : ''}" data-g="${i}" style="${has ? `background:${d.c};color:#fff` : ''}" title="${d.name}">${has ? '<i class="ring"></i>' : ''}${has ? d.sym : '?'}<small>${i + 1}</small></div>`;
+  });
+  $('gasbar').innerHTML = g;
+  const sg = GAS[state.sel];
+  $('gashint').innerHTML = state.gases ? `<span style="color:${sg.c};text-shadow:0 1px 2px #000">${sg.name}</span> · 1~5 바꾸기 · <b>왼쪽 클릭</b> 뿌리기 · <b>E</b> 나에게` : '';
+  $('bubN').textContent = state.bubbles;
+}
+$('gasbar').addEventListener('pointerdown', (e) => {
+  const s = e.target.closest('.gslot');
+  if (!s) return;
+  const g = +s.dataset.g;
+  if (state.gases & (1 << g)) { touchBits |= 1024 << g; setTimeout(() => { touchBits &= ~(1024 << g); }, 120); }
+});
+
+function updateBalance(coins, iron) {
+  const gain = coins > state.coins || iron > state.iron;
+  state.coins = coins;
+  state.iron = iron;
+  $('coinN').textContent = coins;
+  $('ironN').textContent = iron;
+  $('ironHud').classList.toggle('off', iron === 0);
+  if (gain) {
+    const hud = $('coinHud');
+    hud.classList.remove('gain');
+    void hud.offsetWidth;
+    hud.classList.add('gain');
+  }
+}
+
+let bannerT = null, toastT = null, stampT = null;
+function onUi(k, a, b, s) {
+  switch (k) {
+    case 1: Dialog.close(); break;
+    case 2: ItemGet.open(a); break;
+    case 3: {
+      state.hearts = a; state.maxh = (b >> 4) & 15; state.gases = (b >> 8) & 255; state.sel = (b >> 16) & 15; state.bubbles = b >>> 20;
+      renderHud();
+      break;
+    }
+    case 4: {
+      const el = $('banner');
+      el.textContent = s; el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+      break;
+    }
+    case 5: {
+      const el = $('objective');
+      if (!s) { el.classList.add('hide'); break; }
+      el.classList.remove('hide');
+      $('objText').textContent = s;
+      el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+      break;
+    }
+    case 6: {
+      state.stamps |= 1 << a;
+      const [g, u] = STAMPS[a];
+      const el = $('stamp');
+      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
+      el.classList.add('show');
+      clearTimeout(stampT); stampT = setTimeout(() => el.classList.remove('show'), 3600);
+      break;
+    }
+    case 7:
+      localStorage.setItem(SAVE_KEY, s);
+      localStorage.removeItem(INTRO_SAVE_KEY);
+      break;
+    case 8: {
+      const el = $('prompt');
+      const txt = a === 1 ? '<kbd>F</kbd>말하기' : a === 2 ? '<kbd>F</kbd>살펴보기' : a === 3 ? '<kbd>왼쪽 클릭</kbd>기체 뿌리기' : a === 4 ? '<kbd>F</kbd>수소 충전' : '';
+      if (isTouch) el.innerHTML = txt.replace('<kbd>F</kbd>', '<kbd>A</kbd>').replace('왼쪽 클릭', 'X');
+      else el.innerHTML = txt;
+      el.classList.toggle('show', a > 0);
+      break;
+    }
+    case 9: startEnding(a, b); break;
+    case 10: {
+      const el = $('toast'); el.textContent = s; el.classList.add('show');
+      clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 1800);
+      break;
+    }
+    case 11: state.fav = a; break;
+    case 13: $('cue').classList.toggle('show', a === 1); break;
+    case 14: $('droneHelp').classList.toggle('show', a === 1); break;
+    case 15: state.bubbles = a; $('bubN').textContent = a; break;
+    case 16: popText(a, b, s); break;
+    case 17: bossUi(a, b); break;
+    case 18:
+      mapRegions = s.split(';').map((record) => {
+        const [id, , name, x0, y0, x1, y1] = record.split('|');
+        return { id: +id, name, x0: +x0, y0: +y0, x1: +x1, y1: +y1 };
+      });
+      break;
+    case 19: updateBalance(a >>> 0, b); break;
+    case 20:
+      // Finish the engine script and close its dialogue before querying Wasm.
+      queueMicrotask(() => {
+        if (a === 3) { clearShopInput(); openCloset(); }
+        else openShop(a);
+      });
+      break;
+  }
+}
+
+// ------------------------------------------------------------------ pops & boss
+const POP_CLASS = { '펑!': 'burst', '쾅!': 'boom', '픽…': 'fizz', '치익…': 'fizz', '폭신!': 'soft', '팅!': 'ting', '둥실~': 'he', '둥실!': 'he', '둥실둥실~!': 'he', '후~ 하~': 'o2', '탄산 가득!': 'cola', '흔들흔들!': 'cola', '부글부글!': 'cola', '슝~!': 'cola', '불꽃 갑옷!': 'warn', '갑옷 파괴!': 'boom', '철갑이 깨졌다!': 'boom', '불씨 소환!': 'warn' };
+function lowToCss(a, b) {
+  const r = canvas.getBoundingClientRect();
+  return [r.left + (a + state.low.w / 2) / state.low.w * r.width, r.top + (b + state.low.h / 2) / state.low.h * r.height];
+}
+function popText(a, b, s) {
+  const [x, y] = lowToCss(a, b);
+  if (x < -40 || y < -40 || x > innerWidth + 40 || y > innerHeight + 40) return;
+  const el = document.createElement('div');
+  el.className = 'pop ' + (POP_CLASS[s] || '');
+  el.textContent = s;
+  el.style.left = x + 'px';
+  el.style.top = y + 'px';
+  $('pops').appendChild(el);
+  setTimeout(() => el.remove(), 1200);
+}
+function bossUi(st, b) {
+  const el = $('boss');
+  if (st < 0 || st >= 3) { el.classList.add('off'); return; }
+  el.classList.remove('off');
+  const flame = b & 255, plates = (b >> 8) & 15, lift = (b >> 12) & 1023;
+  $('bossFlame').style.width = flame + '%';
+  [...$('bossPlates').children].forEach((x, i) => x.classList.toggle('gone', i >= plates));
+  $('bossLiftRow').style.display = st === 2 ? '' : 'none';
+  $('bossLift').style.width = Math.min(100, lift) + '%';
+  el.classList.toggle('core', st === 2);
+  $('bossHint').textContent = st === 2 ? '지금! 헬륨을 꾹!' : flame > 25 ? '이산화 탄소로 불꽃 끄기' : '수소 + 불꽃(C)으로 쾅!';
+}
+let gaugeKey = '';
+function updateGauges(U) {
+  const parts = [];
+  for (let i = 0; i < 5; i++) parts.push(Math.round(U[40 + i] * 20));
+  const key = parts.join(',') + '|' + U[48];
+  if (key === gaugeKey) return;
+  gaugeKey = key;
+  document.querySelectorAll('#gasbar .gslot').forEach((el) => {
+    const g = +el.dataset.g;
+    el.style.setProperty('--p', U[40 + g].toFixed(3));
+    el.classList.toggle('low', U[40 + g] < 0.25);
+  });
+  $('sparkhint').classList.toggle('off', U[48] < 0.5);
+}
+
+// ------------------------------------------------------------------ dex
+function buildDex() {
+  const st = ex ? ex.stat(2) | 0 : state.stamps;
+  const gases = ex ? ex.stat(3) | 0 : state.gases;
+  let n = 0;
+  const html = GAS.map((g, i) => {
+    const has = gases & (1 << i);
+    const lis = g.uses.map((u, j) => {
+      const si = STAMPS.findIndex(([gg, uu]) => gg === i && uu === j);
+      const ok = st & (1 << si);
+      if (ok) n++;
+      return `<li class="${ok ? 'ok' : 'no'}">${ok ? u : '???'}</li>`;
+    }).join('');
+    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
+  }).join('');
+  $('dexCards').innerHTML = html;
+  $('dexCount').textContent = `쓰임새 ${n} / 11`;
+}
+function toggleDex(force) {
+  const open = force !== undefined ? force : !state.dexOpen;
+  state.dexOpen = open;
+  if (open) { buildDex(); snd.sfx(40); }
+  $('dex').classList.toggle('off', !open);
+}
+$('btnDex').onclick = () => toggleDex();
+$('dexClose').onclick = () => toggleDex(false);
+$('dex').addEventListener('pointerdown', (e) => { if (e.target.id === 'dex') toggleDex(false); });
+
+// ------------------------------------------------------------------ island map
+const mapPixels = document.createElement('canvas');
+const minimap = $('minimap');
+const fullMap = $('fullMap');
+let mapRegions = [];
+let showMapRegions = false;
+let fullMapDrawn = '';
+
+function uploadMapPixels() {
+  // The checked-in wasm gains these exports when the integrated build is published.
+  if (!ex.minimap_ptr) return;
+  const w = ex.minimap_w(), h = ex.minimap_h();
+  mapPixels.width = w;
+  mapPixels.height = h;
+  const bytes = new Uint8ClampedArray(mem.buffer, ex.minimap_ptr(), w * h * 4);
+  mapPixels.getContext('2d').putImageData(new ImageData(bytes, w, h), 0, 0);
+  for (const view of [minimap, fullMap]) view.style.setProperty('--map-ratio', w / h);
+  // Until the v3 terrain lands, v3 region labels would mark the wrong places.
+  showMapRegions = mapRegions.length > 0 && mapRegions.every((r) => r.x1 <= w && r.y1 <= h);
+  fullMapDrawn = '';
+  $('btnMap').classList.remove('off');
+  if (state.mapId !== 0 && state.mapOpen) toggleMap(false);
+}
+
+function toggleMap(force = !state.mapOpen) {
+  if (force) {
+    if (!playing() || !ex?.minimap_ptr || !$('help').classList.contains('off')) return;
+    if (ex.stat(6) !== 0) {
+      onUi(10, 0, 0, '실내에서는 지도를 볼 수 없어요');
+      return;
+    }
+    keys.clear();
+    latchBits = mouseBits = 0;
+    snd.sfx(40);
+  } else if (!state.mapOpen) {
+    return;
+  }
+  state.mapOpen = force;
+  $('mapScreen').classList.toggle('off', !force);
+  $(force ? 'mapClose' : 'btnMap').focus();
+}
+$('btnMap').onclick = () => toggleMap();
+$('mapClose').onclick = () => toggleMap(false);
+$('mapScreen').addEventListener('pointerdown', (e) => { if (e.target.id === 'mapScreen') toggleMap(false); });
+
+function paintMap(view, full, player, yaw, goal, current, visited) {
+  const w = view.clientWidth, h = view.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  if (full) {
+    const key = [w, h, dpr, ...player, yaw, ...(goal || []), current, visited].join(',');
+    if (key === fullMapDrawn) return;
+    fullMapDrawn = key;
+  }
+  const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (view.width !== pw || view.height !== ph) {
+    view.width = pw; view.height = ph;
+  }
+  const ctx = view.getContext('2d');
+  ctx.setTransform(pw / w, 0, 0, ph / h, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(mapPixels, 0, 0, w, h);
+  const sx = w / mapPixels.width, sy = h / mapPixels.height;
+  if (showMapRegions) {
+    const labelSize = Math.max(9, Math.min(20, w / 37));
+    ctx.font = `${labelSize}px Jua, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const r of mapRegions) {
+      const x = r.x0 * sx, y = r.y0 * sy;
+      const rw = (r.x1 - r.x0) * sx, rh = (r.y1 - r.y0) * sy;
+      const seen = (visited & (1 << r.id)) !== 0;
+      if (full && !seen) {
+        ctx.fillStyle = 'rgba(27, 27, 47, .55)';
+        ctx.fillRect(x, y, rw, rh);
+      }
+      if (full || r.id === current) {
+        ctx.strokeStyle = r.id === current ? '#ffd166' : 'rgba(255, 250, 240, .48)';
+        ctx.lineWidth = r.id === current ? 2 : 1;
+        ctx.strokeRect(x + 1, y + 1, rw - 2, rh - 2);
+      }
+      if (full) {
+        const centerX = x + rw / 2, centerY = y + rh / 2;
+        ctx.strokeStyle = '#2b2a3d';
+        ctx.fillStyle = seen ? '#fffaf0' : '#c4bfcd';
+        ctx.lineWidth = 3;
+        ctx.strokeText(r.name, centerX, centerY, rw - 5);
+        ctx.fillText(r.name, centerX, centerY, rw - 5);
+      }
+    }
+  }
+  if (goal) {
+    ctx.font = `${full ? 23 : 15}px Jua, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeStyle = '#2b2a3d';
+    ctx.lineWidth = 3;
+    ctx.fillStyle = '#ffd166';
+    ctx.strokeText('★', goal[0] * sx, goal[1] * sy);
+    ctx.fillText('★', goal[0] * sx, goal[1] * sy);
+  }
+  ctx.save();
+  ctx.translate(player[0] * sx, player[1] * sy);
+  ctx.rotate(yaw);
+  ctx.beginPath();
+  ctx.arc(0, 0, full ? 5 : 3.5, 0, 2 * Math.PI);
+  ctx.moveTo(0, full ? 11 : 8);
+  ctx.lineTo(0, full ? 4 : 3);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#2b2a3d';
+  ctx.lineWidth = full ? 2 : 1.25;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function updateGoalMarker(U, goal) {
+  const marker = $('goalMarker');
+  marker.classList.toggle('off', !goal || state.mapOpen);
+  if (!goal || state.mapOpen) return;
+
+  const w = U[11], h = U[12];
+  const [x, y] = goal;
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const inMap = ix >= 0 && ix < w && iy >= 0 && iy < h;
+  // The packed heightmap stores terrain height in the low byte of each pixel.
+  const z = inMap ? new Uint8Array(mem.buffer, ex.hm_ptr() + (iy * w + ix) * 4, 1)[0] : 0;
+  const dx = x - U[0], dy = y - U[1];
+  const cos = Math.cos(U[2]), sin = Math.sin(U[2]);
+  const sx = (dx * cos - dy * sin) * U[3];
+  const sy = ((dx * sin + dy * cos) * U[4] - z) * U[3];
+  const rect = canvas.getBoundingClientRect();
+  const px = sx * rect.width / state.low.w, py = sy * rect.height / state.low.h;
+  const hw = rect.width / 2, hh = rect.height / 2;
+  const offscreen = Math.abs(px) > hw || Math.abs(py) > hh;
+  const inset = 24;
+  const scale = offscreen ? Math.min((hw - inset) / Math.abs(px), (hh - inset) / Math.abs(py)) : 1;
+  const mx = Math.max(inset, Math.min(rect.width - inset, hw + px * scale));
+  const my = Math.max(inset, Math.min(rect.height - inset, hh + py * scale - (offscreen ? 0 : 18)));
+  marker.style.left = `${rect.left + mx}px`;
+  marker.style.top = `${rect.top + my}px`;
+  marker.style.setProperty('--goal-angle', `${Math.atan2(py, px)}rad`);
+  marker.classList.toggle('edge', offscreen);
+  marker.firstElementChild.textContent = offscreen ? '➜' : '★';
+}
+
+function updateBubbleCompass(U) {
+  const compass = $('bubbleCompass');
+  const visible = state.started && !state.ending && ex.stat(24) === 1;
+  compass.classList.toggle('off', !visible);
+  if (!visible) return;
+  const dx = ex.stat(22) - ex.stat(7), dy = ex.stat(23) - ex.stat(8);
+  const cos = Math.cos(U[2]), sin = Math.sin(U[2]);
+  const x = dx * cos - dy * sin;
+  const y = (dx * sin + dy * cos) * U[4];
+  compass.style.setProperty('--needle-angle', `${Math.atan2(y, x)}rad`);
+}
+
+function updateMapHud(U) {
+  const visible = state.started && !state.ending && state.mapId === 0 && !$('btnMap').classList.contains('off');
+  minimap.classList.toggle('off', !visible);
+  const goal = visible && ex.stat(14) ? [ex.stat(12), ex.stat(13)] : null;
+  updateGoalMarker(U, goal);
+  if (!visible) return;
+
+  const w = mapPixels.width, h = mapPixels.height;
+  const tileX = w / U[11], tileY = h / U[12];
+  const player = [ex.stat(7) * tileX, ex.stat(8) * tileY];
+  const goalTile = goal && [goal[0] * tileX, goal[1] * tileY];
+  const yaw = ex.player_yaw(), current = ex.stat(15);
+  const stamina = $('stamina');
+  let overlapsWheel = false;
+  if (stamina.classList.contains('show')) {
+    const ring = stamina.getBoundingClientRect();
+    const map = minimap.getBoundingClientRect();
+    overlapsWheel = ring.right > map.left && ring.left < map.right
+      && ring.bottom > map.top && ring.top < map.bottom;
+  }
+  minimap.style.visibility = overlapsWheel ? 'hidden' : '';
+  if (!overlapsWheel) paintMap(minimap, false, player, yaw, goalTile, current, 0);
+  if (state.mapOpen) paintMap(fullMap, true, player, yaw, goalTile, current, ex.stat(16));
+}
+
+// ------------------------------------------------------------------ village shops
+const shopTitles = ['공방', '잡화점', '옷가게'];
+const shopGoods = [
+  [
+    ['기체 탱크', '기체를 더 많이 담아요 (100 → 150 → 200)'],
+    ['노즐', '기체를 더 멀리, 더 많이 뿜어요'],
+    ['점화기', '불꽃이 더 멀리 날아가요 · Lv3 세 갈래'],
+    ['방호복', '최대 체력 +1칸'],
+    ['운동화', '더 오래 달리고 오를 수 있어요'],
+    ['바이크 엔진', '더 빨라지고 부스트가 생겨요'],
+  ],
+  [
+    ['헤드램프', '어두운 곳을 밝혀요'],
+    ['방울 나침반', '가까운 기체 방울 쪽을 알려 줘요'],
+    ['바이크 색칠', '바이크 색을 고를 수 있어요'],
+  ],
+];
+const shopStates = ['살 수 있어요', '동전이 모자라요', '가지고 있어요', '최고 단계', '바이크가 있어야 해요'];
+const shop = { id: 0, selected: 0 };
+const shopPanel = $('shop'), shopRows = $('shopRows');
+
+function clearShopInput() {
+  keys.clear();
+  touchBits = latchBits = mouseBits = 0;
+  resetStick();
+}
+
+function openShop(id) {
+  if (!playing() || !ex?.shop_count || !shopTitles[id]) return;
+  shop.id = id;
+  shop.selected = 0;
+  state.shopOpen = true;
+  clearShopInput();
+  $('shopTitle').textContent = shopTitles[id];
+  $('shopMirror').classList.toggle('off', id !== 2);
+  renderShop();
+  shopPanel.classList.remove('off');
+  shopRows.scrollTop = 0;
+  shopPanel.focus();
+  snd.sfx(40);
+}
+
+function closeShop() {
+  state.shopOpen = false;
+  clearShopInput();
+  shopPanel.classList.add('off');
+  $('btnMenu').focus();
+}
+
+function renderShop() {
+  $('shopBalance').textContent = `🐚 ${state.coins} · 철갑 ${state.iron}`;
+  const scroll = shopRows.scrollTop;
+  const keyboardRow = shopRows.contains(document.activeElement);
+  const count = ex.shop_count(shop.id);
+  const rows = [];
+  for (let i = 0; i < count; i++) {
+    const packed = ex.shop_item(shop.id, i);
+    const coins = packed & 4095, iron = (packed >> 12) & 255;
+    const level = (packed >> 20) & 15, code = packed >>> 24;
+    const label = code === 1 && state.coins >= coins ? '철갑이 모자라요' : shopStates[code];
+    let name, detail;
+    if (shop.id === 2) {
+      const look = ex.shop_tailor_item(i);
+      const [slot, options] = closetOptions[look >> 8];
+      name = options[look & 255];
+      detail = slot;
+    } else {
+      [name, detail] = shopGoods[shop.id][i];
+    }
+    const step = shop.id === 0 ? (code === 3 ? ` · Lv ${level}` : ` · Lv ${level} → ${level + 1}`) : '';
+    const price = coins || code < 2 ? `🐚 ${coins}` : '';
+    rows.push(`<button class="shop-row" type="button" data-index="${i}" data-state="${code}" aria-pressed="false">
+      <span><strong>${name}${step}</strong><small>${detail}</small></span>
+      <span class="shop-price"><strong>${price}${iron ? ` · 철갑 ${iron}` : ''}</strong><small>${label}</small></span>
+    </button>`);
+  }
+  shopRows.innerHTML = rows.join('');
+  shopRows.scrollTop = scroll;
+  selectShopRow(shop.selected, keyboardRow);
+}
+
+function selectShopRow(index, focus = false) {
+  const rows = shopRows.children;
+  if (!rows.length) return;
+  shop.selected = (index + rows.length) % rows.length;
+  for (const row of rows) {
+    row.setAttribute('aria-pressed', +row.dataset.index === shop.selected);
+  }
+  const row = rows[shop.selected];
+  if (focus) {
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function buyShopRow() {
+  const row = shopRows.children[shop.selected];
+  if (!row) return;
+  if (ex.shop_buy(shop.id, shop.selected)) {
+    snd.sfx(27);
+    renderShop();
+  } else {
+    row.scrollIntoView({ block: 'nearest' });
+    row.classList.remove('refused');
+    void row.offsetWidth;
+    row.classList.add('refused');
+  }
+}
+
+function shopKeydown(e) {
+  const { code } = e;
+  if (code === 'Tab') {
+    const buttons = [...shopPanel.querySelectorAll('button:not(.off)')];
+    const edge = e.shiftKey ? buttons[0] : buttons.at(-1);
+    if (e.target === edge || !buttons.includes(e.target)) {
+      e.preventDefault();
+      (e.shiftKey ? buttons.at(-1) : buttons[0]).focus();
+    }
+  } else if (code === 'ArrowUp' || code === 'ArrowDown') {
+    e.preventDefault();
+    selectShopRow(shop.selected + (code === 'ArrowDown' ? 1 : -1), true);
+  } else if (code === 'Escape') {
+    e.preventDefault();
+    if (!e.repeat) closeShop();
+  } else if (['KeyF', 'Enter', 'NumpadEnter'].includes(code)) {
+    if (e.repeat || code === 'KeyF' || !e.target.closest('.shop-actions')) {
+      e.preventDefault();
+      if (!e.repeat) buyShopRow();
+    }
+  }
+}
+
+function chooseShopRow(e) {
+  const row = e.target.closest('.shop-row');
+  if (row) selectShopRow(+row.dataset.index);
+}
+shopRows.addEventListener('click', chooseShopRow);
+shopRows.addEventListener('focusin', chooseShopRow);
+$('shopBuy').onclick = buyShopRow;
+$('shopClose').onclick = closeShop;
+$('shopMirror').onclick = () => { closeShop(); openCloset(); };
+
+// ------------------------------------------------------------------ wardrobe
+const closetOptions = [
+  ['머리 모양', ['짧은 머리', '단발', '묶은 머리', '곱슬머리', '양갈래']],
+  ['머리색', ['진한 갈색', '검정', '밝은 갈색', '붉은색', '금발', '청회색']],
+  ['피부색', ['밝은색', '따뜻한색', '짙은색']],
+  ['윗옷 색', ['청록', '주홍', '노랑', '초록', '하늘색', '보라', '분홍', '아이보리']],
+  ['바지 색', ['갈색', '남색', '파랑', '숲색', '보라', '자주', '모래색', '검정']],
+  ['모자', ['주황 탐험 모자', '모자 없음', '비니', '꽃 화관', '파티 모자', '레이서 헬멧', '왕관']],
+  ['바이크 색', ['하늘색', '민트', '해바라기색', '산호색', '연보라', '차콜']],
+];
+const closetSheet = document.createElement('canvas');
+const closetMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const closet = { first: false, active: 0, shown: [], counts: [], slices: [], angle: 0 };
+
+export function openCloset(first = false) {
+  if (!ex?.look_count || state.ending || state.closetOpen || (!first && !playing())) return false;
+  closet.first = first;
+  closet.active = 0;
+  closet.angle = 0.35;
+  const options = ex.look_count(6) && ex.stat(17) > 0 ? closetOptions : closetOptions.slice(0, 6);
+  closet.counts = options.map((_, slot) => ex.look_count(slot));
+  closet.shown = options.map((_, slot) => ex.look_get(slot));
+  $('closetRows').innerHTML = options.map(([label], slot) => `
+    <div class="closet-row" data-slot="${slot}">
+      <div class="closet-label">${label}</div>
+      <div class="closet-choice">
+        <button type="button" data-step="-1" aria-label="${label} 이전">◀</button>
+        <div class="closet-value"><span></span><small aria-live="polite"></small></div>
+        <button type="button" data-step="1" aria-label="${label} 다음">▶</button>
+      </div>
+    </div>`).join('');
+  state.closetOpen = true;
+  keys.clear();
+  latchBits = mouseBits = 0;
+  updateClosetRows();
+  refreshClosetPreview();
+  $('closet').classList.remove('off');
+  $('closet').focus();
+  return true;
+}
+
+function closeCloset() {
+  if (!state.closetOpen) return;
+  state.closetOpen = false;
+  $('closet').classList.add('off');
+  // Keep the pre-prologue save resumable until the intro emits its own save.
+  const pendingIntro = closet.first || localStorage.getItem(INTRO_SAVE_KEY);
+  ex.save_now();
+  if (pendingIntro) localStorage.setItem(INTRO_SAVE_KEY, '1');
+  if (closet.first) startGame(false);
+  else $('btnMenu').focus();
+}
+
+function updateClosetRows() {
+  [...$('closetRows').children].forEach((row, slot) => {
+    const option = closet.shown[slot];
+    const locked = !ex.look_usable(slot, option);
+    row.classList.toggle('selected', slot === closet.active);
+    row.classList.toggle('locked', locked);
+    row.querySelector('.closet-value span').textContent = closetOptions[slot][1][option];
+    row.querySelector('.closet-value small').textContent = locked
+      ? `🔒 옷가게에서 살 수 있어요 (🐚 ${ex.look_price(slot, option)})` : '';
+  });
+}
+
+function stepCloset(slot, step) {
+  closet.active = slot;
+  const count = closet.counts[slot];
+  const option = (closet.shown[slot] + step + count) % count;
+  closet.shown[slot] = option;
+  if (ex.set_look(slot, option)) refreshClosetPreview();
+  updateClosetRows();
+}
+
+function closetKeydown(e) {
+  if (e.code === 'Tab') {
+    const buttons = Array.from($('closet').querySelectorAll('button'));
+    const edge = e.shiftKey ? buttons[0] : buttons.at(-1);
+    if (e.target === edge || !buttons.includes(e.target)) {
+      e.preventDefault();
+      (e.shiftKey ? buttons.at(-1) : buttons[0]).focus();
+    }
+    return;
+  }
+  const done = ['KeyF', 'Enter', 'NumpadEnter', 'Escape'].includes(e.code);
+  if (!done && !e.code.startsWith('Arrow')) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (done) { closeCloset(); return; }
+  if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    stepCloset(closet.active, e.code === 'ArrowRight' ? 1 : -1);
+  } else {
+    const step = e.code === 'ArrowDown' ? 1 : -1;
+    closet.active = (closet.active + step + closet.counts.length) % closet.counts.length;
+    $('closet').focus();
+    updateClosetRows();
+  }
+}
+
+$('closetRows').addEventListener('click', (e) => {
+  const button = e.target.closest('button[data-step]');
+  if (button) stepCloset(+button.closest('[data-slot]').dataset.slot, +button.dataset.step);
+});
+$('closetRows').addEventListener('focusin', (e) => {
+  const row = e.target.closest('[data-slot]');
+  if (row) {
+    closet.active = +row.dataset.slot;
+    updateClosetRows();
+  }
+});
+$('closetRandom').onclick = () => {
+  for (let slot = 0; slot < closet.counts.length; slot++) {
+    const usable = [];
+    for (let option = 0; option < closet.counts[slot]; option++) {
+      if (ex.look_usable(slot, option)) usable.push(option);
+    }
+    const option = usable[Math.floor(Math.random() * usable.length)];
+    if (option !== ex.look_get(slot)) ex.set_look(slot, option);
+    closet.shown[slot] = option;
+  }
+  refreshClosetPreview();
+  updateClosetRows();
+};
+$('closetDone').onclick = closeCloset;
+
+function refreshClosetPreview() {
+  const size = ex.look_preview_size();
+  const w = size & 255, d = (size >>> 8) & 255, h = size >>> 16;
+  const atlasW = ex.atlas_w();
+  const atlas = new Uint8ClampedArray(mem.buffer, ex.atlas_ptr(), atlasW * ex.atlas_h() * 4);
+  closetSheet.width = w;
+  closetSheet.height = d * h;
+  const ctx = closetSheet.getContext('2d');
+  const image = ctx.createImageData(w, d * h);
+  closet.slices = [];
+  for (let z = 0; z < h; z++) {
+    const cell = ex.look_preview_layer(z) >>> 0;
+    if (cell === 0xffffffff) continue;
+    closet.slices.push(z);
+    const x = cell & 0xffff, y = cell >>> 16;
+    for (let row = 0; row < d; row++) {
+      const start = ((y + row) * atlasW + x) * 4;
+      const dest = (z * d + row) * w * 4;
+      image.data.set(atlas.subarray(start, start + w * 4), dest);
+      // A nonzero alpha also carries the emissive marker used by WebGL.
+      for (let alpha = dest + 3; alpha < dest + w * 4; alpha += 4) {
+        if (image.data[alpha]) image.data[alpha] = 255;
+      }
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  closet.sliceDepth = d;
+}
+
+function drawClosetPreview(dt) {
+  const view = $('closetPreview');
+  const ctx = view.getContext('2d');
+  if (!closetMotion.matches) closet.angle += dt * 0.68;
+  const scale = 8, tilt = 0.68;
+  const c = Math.cos(closet.angle) * scale, s = Math.sin(closet.angle) * scale;
+  const w = closetSheet.width, d = closet.sliceDepth;
+  const cx = view.width / 2, cy = view.height * 0.84;
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, view.width, view.height);
+  ctx.fillStyle = 'rgba(43, 42, 61, .18)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 7, 55, 15, 0, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.imageSmoothingEnabled = false;
+  for (const z of closet.slices) {
+    ctx.setTransform(c, s * tilt, -s, c * tilt, cx, cy - z * scale);
+    ctx.drawImage(closetSheet, 0, z * d, w, d, -w / 2, -d / 2, w, d);
+  }
+  ctx.resetTransform();
+}
+
+// ------------------------------------------------------------------ menu
+function toggleMenu(force) {
+  const open = force !== undefined ? force : !state.menuOpen;
+  state.menuOpen = open;
+  $('menu').classList.toggle('off', !open);
+  document.querySelector('[data-m="sound"]').textContent = snd.on ? '소리 끄기' : '소리 켜기';
+}
+$('btnMenu').onclick = () => toggleMenu();
+$('menu').addEventListener('click', (e) => {
+  const m = e.target.dataset && e.target.dataset.m;
+  if (!m) return;
+  if (m === 'resume') toggleMenu(false);
+  if (m === 'dex') { toggleMenu(false); toggleDex(true); }
+  if (m === 'closet') { toggleMenu(false); openCloset(); }
+  if (m === 'help') { $('help').classList.remove('off'); }
+  if (m === 'sound') { snd.setOn(!snd.on); toggleMenu(true); }
+  if (m === 'restart') {
+    if (confirm('처음부터 다시 시작할까요? 지금까지의 탐험 기록이 지워져요.')) { clearSave(); location.reload(); }
+  }
+});
+$('help').addEventListener('click', (e) => { if (e.target.dataset.m === 'closehelp' || e.target.id === 'help') $('help').classList.add('off'); });
+$('btnHelp2').onclick = () => $('help').classList.remove('off');
+
+// ------------------------------------------------------------------ title / start
+function showName(cont) {
+  snd.init();
+  snd.music(1);
+  const saved = JSON.parse(localStorage.getItem(NAME_KEY) || '{}');
+  $('inNum').value = saved.num || '';
+  $('inName').value = saved.name || '';
+  $('nameForm').classList.remove('off');
+  $('nameForm').dataset.cont = cont ? '1' : '';
+  setTimeout(() => $('inName').focus(), 50);
+}
+$('btnNew').onclick = () => {
+  if (localStorage.getItem(SAVE_KEY) && !confirm('새로 시작하면 이어하기 기록이 지워져요. 새로 시작할까요?')) return;
+  clearSave();
+  showName(false);
+};
+$('btnCont').onclick = () => showName(true);
+$('btnGo').onclick = () => {
+  const name = $('inName').value.trim();
+  const num = $('inNum').value.trim();
+  if (!name) { $('inName').focus(); $('inName').placeholder = '이름을 꼭 적어 주세요!'; return; }
+  localStorage.setItem(NAME_KEY, JSON.stringify({ name, num }));
+  state.name = name; state.num = num;
+  $('nameForm').classList.add('off');
+  const cont = $('nameForm').dataset.cont === '1';
+  if (!cont && !params.has('jump') && openCloset(true)) return;
+  startGame(cont);
+};
+function startGame(cont) {
+  snd.init();
+  $('title').classList.add('off');
+  $('hud').classList.remove('off');
+  if (isTouch) $('touch').classList.remove('off');
+  state.started = true;
+  const jump = params.get('jump');
+  if (jump !== null) { ex.jump(+jump); snd.music(2); }
+  else if (cont) {
+    const s = localStorage.getItem(SAVE_KEY);
+    const bytes = new TextEncoder().encode(s);
+    const p = ex.alloc(bytes.length);
+    new Uint8Array(mem.buffer, p, bytes.length).set(bytes);
+    const loaded = ex.load_save(p, bytes.length);
+    ex.start(loaded && !localStorage.getItem(INTRO_SAVE_KEY) ? 1 : 0);
+  } else ex.start(0);
+  if (params.has('bike')) ex.debug_bike?.();
+  renderHud();
+  updateBikeHud();
+}
+// fast path for teachers/testing: ?jump=N skips the title
+if (params.get('auto') === '1') setTimeout(() => { state.name = '선생님'; startGame(false); }, 600);
+
+// ------------------------------------------------------------------ ending + card
+function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return `${m}분 ${s}초`; }
+async function startEnding(fav, stamps) {
+  state.ending = true;
+  setTimeout(async () => {
+    $('hud').classList.add('off'); $('touch').classList.add('off'); Dialog.close();
+    const el = $('ending'); el.classList.remove('off');
+    const cr = $('endCredits');
+    const lines = ['구름고래호는 다섯 기체의 힘으로\n하늘 높이 떠올랐어요.', '산소 · 이산화 탄소 · 질소 · 수소 · 헬륨\n기체마다 성질과 쓰임새가 달랐지요.', `수고했어요, ${state.name || '탐험대원'}!`];
+    for (const l of lines) { cr.textContent = l; cr.style.animation = 'none'; void cr.offsetWidth; cr.style.animation = ''; await sleep(3600); }
+    cr.textContent = '';
+    await drawCard(fav < 0 ? 4 : fav, stamps);
+    $('endCard').classList.remove('off');
+    snd.sfx(42);
+  }, 3500);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function loadImg(src) { return new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; }); }
+function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+async function drawCard(fav, stamps) {
+  try { await document.fonts.load('40px Jua'); } catch (e) {}
+  const cv = $('cardCanvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const g = GAS[fav], cd = CARD[fav];
+  const F = (s) => `${s}px Jua, 'Malgun Gothic', sans-serif`;
+  // background
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, g.c); bg.addColorStop(0.55, '#fff6e6'); bg.addColorStop(1, '#fffaf0');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 0.25; ctx.fillStyle = '#fff';
+  for (let i = 0; i < 60; i++) { const x = (i * 197) % W, y = (i * 311) % (H * 0.5); ctx.beginPath(); ctx.arc(x, y, 3 + (i % 4) * 2, 0, Math.PI * 2); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  // header
+  ctx.fillStyle = '#2b2a3d'; rr(ctx, 60, 50, W - 120, 92, 30); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = F(46); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('기체섬 탐험 인증서', W / 2, 97);
+  // mascot
+  const im = await loadImg(`assets/art/${g.img}.webp`);
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
+  ctx.fillStyle = '#fff'; rr(ctx, W / 2 - 230, 180, 460, 460, 60); ctx.fill(); ctx.restore();
+  if (im) { ctx.save(); rr(ctx, W / 2 - 214, 196, 428, 428, 48); ctx.clip(); ctx.drawImage(im, W / 2 - 214, 196, 428, 428); ctx.restore(); }
+  // title + name
+  ctx.fillStyle = g.c; ctx.font = F(70);
+  ctx.lineWidth = 12; ctx.strokeStyle = '#fff'; ctx.strokeText(cd.title, W / 2, 712); ctx.fillText(cd.title, W / 2, 712);
+  ctx.fillStyle = '#2b2a3d'; ctx.font = F(34);
+  const who = `${state.num ? state.num + '번 ' : ''}${state.name || '탐험대원'} 탐험대원이 소개하는 기체`;
+  ctx.fillText(who, W / 2, 776);
+  // speech bubble
+  ctx.fillStyle = '#fff'; rr(ctx, 90, 816, W - 180, 170, 36); ctx.fill();
+  ctx.strokeStyle = g.c; ctx.lineWidth = 6; rr(ctx, 90, 816, W - 180, 170, 36); ctx.stroke();
+  ctx.fillStyle = '#2b2a3d'; ctx.font = F(38);
+  cd.line.split('\n').forEach((l, i) => ctx.fillText(l, W / 2, 870 + i * 60));
+  // uses
+  ctx.font = F(30); ctx.fillStyle = '#5a5470';
+  ctx.fillText('쓰임새: ' + g.uses.join(' · '), W / 2, 1036);
+  // five gas badges
+  const learned = [0, 1, 2, 3, 4].map((i) => STAMPS.filter(([gg], si) => gg === i && stamps & (1 << si)).length);
+  const total = learned.reduce((a, b) => a + b, 0);
+  GAS.forEach((d, i) => {
+    const x = W / 2 + (i - 2) * 170, y = 1132;
+    ctx.fillStyle = d.c; ctx.beginPath(); ctx.arc(x, y, 58, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = F(36); ctx.fillText(d.sym, x, y - 6);
+    ctx.font = F(20); ctx.fillText(d.name, x, y + 30);
+  });
+  // stats
+  const t = ex.stat(0);
+  const b = ex.stat(1) | 0;
+  ctx.fillStyle = '#2b2a3d'; ctx.font = F(30);
+  ctx.fillText(`배운 쓰임새 ${total}/11  ·  기체 방울 ${b}/27  ·  탐험 시간 ${fmtTime(t)}`, W / 2, 1238);
+  const dt = new Date();
+  ctx.font = F(24); ctx.fillStyle = '#8a8296';
+  ctx.fillText(`${dt.getFullYear()}. ${dt.getMonth() + 1}. ${dt.getDate()}.  ·  4학년 2학기 과학 3. 여러 가지 기체  ·  기체섬 대모험`, W / 2, 1296);
+}
+$('btnSaveCard').onclick = () => {
+  snd.sfx(42);
+  $('cardCanvas').toBlob((blob) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `기체섬_인증서_${state.num || ''}${state.name || '탐험대원'}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+  }, 'image/png');
+};
+$('btnAgain').onclick = () => { location.href = location.pathname; };
+
+// ------------------------------------------------------------------ main loop
+let last = performance.now();
+// render scale adapts to the device so the game stays smooth (high resolution when possible)
+const Q = { rs: params.has('rs') ? +params.get('rs') : 1, ema: 16, t: 0, maxH: params.has('maxh') ? +params.get('maxh') : 900 };
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cw = Math.max(320, Math.floor(innerWidth * dpr)), ch = Math.max(240, Math.floor(innerHeight * dpr));
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  const rs = Math.min(Q.rs, Q.maxH / ch);
+  const lw = Math.max(320, Math.round(cw * rs)), lh = Math.max(180, Math.round(ch * rs));
+  R.ensureLow(lw, lh);
+  state.low = { w: lw, h: lh, scale: cw / lw };
+}
+function tuneQuality(dt) {
+  if (params.has('rs')) return;
+  Q.ema = Q.ema * 0.95 + dt * 1000 * 0.05;
+  Q.t += dt;
+  if (Q.t < 1.5) return;
+  if (Q.ema > 21 && Q.rs > 0.55) { Q.rs = Math.max(0.55, Q.rs - 0.1); Q.t = 0; }
+  else if (Q.ema < 13 && Q.rs < 1) { Q.rs = Math.min(1, Q.rs + 0.05); Q.t = 0; }
+}
+function render() {
+  const U = new Float32Array(mem.buffer, ex.uni_ptr(), 64);
+  if (U[18] !== R.atlasVer) {
+    R.atlasW = ex.atlas_w(); R.atlasH = ex.atlas_h();
+    R.upload('atlas', R.atlasW, R.atlasH, new Uint8Array(mem.buffer, ex.atlas_ptr(), R.atlasW * R.atlasH * 4));
+    R.atlasVer = U[18];
+  }
+  if (U[17] !== R.mapVer) {
+    const w = ex.map_w(), h = ex.map_h();
+    R.upload('ground', w, h, new Uint8Array(mem.buffer, ex.ground_ptr(), w * h * 4));
+    R.upload('hm', w, h, new Uint8Array(mem.buffer, ex.hm_ptr(), w * h * 4));
+    const bw = ex.hmax_w(), bh = ex.hmax_h();
+    R.upload('hmax', bw, bh, new Uint8Array(mem.buffer, ex.hmax_ptr(), bw * bh * 4));
+    R.mapVer = U[17];
+    state.mapId = ex.stat(6) | 0;
+    uploadMapPixels();
+  }
+  const n1 = ex.objs_len(), n2 = ex.decals_len(), n3 = ex.parts_len();
+  R.setInst('objs', new Uint8Array(mem.buffer, ex.objs_ptr(), n1 * 52), params.has('noobj') ? 0 : n1);
+  R.setInst('decals', new Uint8Array(mem.buffer, ex.decals_ptr(), n2 * 52), n2);
+  R.setInst('parts', new Uint8Array(mem.buffer, ex.parts_ptr(), n3 * 52), n3);
+  const nl = ex.lights_len();
+  const lights = new Float32Array(mem.buffer, ex.lights_ptr(), Math.max(nl * 8, 1));
+  updateGauges(U);
+  updateStamina(U);
+  updateMapHud(U);
+  updateBubbleCompass(U);
+  if (params.has('noshadow')) U[22] = 0;
+  R.draw(U, lights, nl, { water: state.mapId !== 1, ocean: state.mapId === 0, noterr: params.has('noterr') });
+}
+// BotW-style stamina wheel next to the player
+let stamKey = '';
+function updateStamina(U) {
+  const el = $('stamina');
+  if (!el) return;
+  const show = U[38] > 0.5 && state.started && !state.ending;
+  const p = Math.max(0, Math.min(1, U[36]));
+  const [x, y] = lowToCss(U[15] + 26 * (state.low.h / 300), U[16] - 34 * (state.low.h / 300));
+  const key = (show ? 1 : 0) + '|' + Math.round(p * 60) + '|' + U[37] + '|' + Math.round(x) + '|' + Math.round(y);
+  if (key === stamKey) return;
+  stamKey = key;
+  el.classList.toggle('show', show);
+  el.classList.toggle('tired', U[37] > 0.5);
+  el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  el.style.setProperty('--p', p.toFixed(3));
+}
+let shownBikeState = 0, shownBikeFuel = -1;
+function updateBikeHud() {
+  const bikeState = ex.stat(17);
+  if (bikeState !== shownBikeState) {
+    shownBikeState = bikeState;
+    $('bikeHud').classList.toggle('off', bikeState === 0);
+    $('bikeHud').classList.toggle('riding', bikeState >= 2);
+    $('tBike').classList.toggle('off', bikeState === 0);
+  }
+  if (bikeState === 0) return;
+  const fuel = Math.ceil(ex.stat(18));
+  if (fuel !== shownBikeFuel) {
+    shownBikeFuel = fuel;
+    $('bikeFuel').value = fuel;
+    $('bikeHud').classList.toggle('low', fuel <= 20);
+  }
+}
+
+let fpsT = 0, fpsN = 0;
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  resize();
+  const paused = state.dexOpen || state.mapOpen || state.menuOpen || state.itemOpen || state.closetOpen || state.shopOpen;
+  tuneQuality(dt);
+  sendAim();
+  const bits = paused || state.dialogOpen ? 0 : keyBits();
+  ex.frame(paused ? 0 : dt, bits, paused ? 0 : joy.x, paused ? 0 : joy.y, state.low.w, state.low.h);
+  render();
+  if (state.started && !state.ending) updateBikeHud();
+  if (state.closetOpen) drawClosetPreview(dt);
+  Dialog.tick(dt);
+  fpsT += dt; fpsN++;
+  if (fpsT > 2) { window.__fps = Math.round(fpsN / fpsT); fpsT = 0; fpsN = 0; }
+  requestAnimationFrame(loop);
+}
+window.__game = { get ex() { return ex; }, state, snd, R };
+boot().catch((e) => { console.error(e); fatal('게임을 불러오지 못했어요.<br><small>' + e.message + '</small>'); });
