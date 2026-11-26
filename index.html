@@ -35,6 +35,7 @@
   <div class="hud-buttons">
     <button id="btnDex" title="기체 도감 (Tab)">도감</button>
     <button id="btnMap" class="off" title="탐험 지도 (M)">지도</button>
+    <button id="btnHint" type="button" title="후후에게 힌트 듣기 (H)">힌트</button>
     <button id="btnMenu" title="메뉴 (Esc)">메뉴</button>
   </div>
   <canvas id="minimap" class="off" aria-label="현재 위치 지도"></canvas>
@@ -46,7 +47,7 @@
 <div id="toast"></div>
 <div id="cue"><b>지금!</b> E 를 눌러 질소 에어백!</div>
 <div id="stamina"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="14"/><circle class="fg" cx="18" cy="18" r="14"/></svg></div>
-<div id="droneHelp">드론 조종 중 · 방향키로 날기 · 스페이스로 집기/내려놓기</div>
+<div id="droneHelp">드론 조종 중 · 방향키로 날기 · F (터치 A)로 집기/내려놓기</div>
 <div id="stamp"></div>
 <div id="pops"></div>
 <div id="boss" class="off">
@@ -149,6 +150,7 @@
       <div><kbd>B</kbd><span>수소 바이크 타기/내리기</span></div>
       <div><kbd>F</kbd><span>말하기 · 살펴보기 · 대화 넘기기 · 수소 충전</span></div>
       <div><kbd>Q</kbd><kbd>R</kbd><span>화면 돌리기</span></div>
+      <div><kbd>H</kbd><span>/ 힌트 버튼: 후후에게 지금 할 일 힌트 듣기</span></div>
       <div><kbd>Tab</kbd><span>기체 도감</span></div>
     </div>
     <p class="tip">산소: 불을 키우고 숨쉬기(다쳤을 때 E 꾹) · 이산화 탄소: 불 끄기, 콜라병 로켓 · 질소: 방석으로 막기, 에어백 · 수소: 연료, 불꽃과 만나면 쾅! · 헬륨: 둥실 뜨기, 천천히 내려오기, 적 날려 보내기</p>

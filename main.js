@@ -148,13 +148,13 @@ async function boot() {
 
 // ------------------------------------------------------------------ input
 const keys = new Set();
-const K = { up: 1, down: 2, left: 4, right: 8, a: 16, dodge: 32, sprint: 64, rotl: 256, rotr: 512, spark: 32768, gas: 65536, self: 131072, bike: 262144 };
+const K = { up: 1, down: 2, left: 4, right: 8, a: 16, dodge: 32, sprint: 64, rotl: 256, rotr: 512, spark: 32768, gas: 65536, self: 131072, bike: 262144, hint: 1 << 20 };
 const KEYMAP = {
   ArrowUp: K.up, KeyW: K.up, ArrowDown: K.down, KeyS: K.down, ArrowLeft: K.left, KeyA: K.left, ArrowRight: K.right, KeyD: K.right,
   KeyF: K.a, Enter: K.a, NumpadEnter: K.a,
   Space: K.dodge, ShiftLeft: K.sprint, ShiftRight: K.sprint,
   KeyQ: K.rotl, KeyR: K.rotr,
-  KeyX: K.gas, KeyC: K.spark, KeyE: K.self, KeyB: K.bike,
+  KeyX: K.gas, KeyC: K.spark, KeyE: K.self, KeyB: K.bike, KeyH: K.hint,
   Digit1: 1024, Digit2: 2048, Digit3: 4096, Digit4: 8192, Digit5: 16384,
   Numpad1: 1024, Numpad2: 2048, Numpad3: 4096, Numpad4: 8192, Numpad5: 16384,
 };
@@ -715,9 +715,12 @@ function updateMapHud(U) {
 
   const w = mapPixels.width, h = mapPixels.height;
   const tileX = w / U[11], tileY = h / U[12];
-  const player = [ex.stat(7) * tileX, ex.stat(8) * tileY];
+  const mapX = ex.map_pose ? ex.map_pose(0) : ex.stat(7);
+  const mapY = ex.map_pose ? ex.map_pose(1) : ex.stat(8);
+  const player = [mapX * tileX, mapY * tileY];
   const goalTile = goal && [goal[0] * tileX, goal[1] * tileY];
-  const yaw = ex.player_yaw(), current = ex.stat(15);
+  const yaw = ex.map_pose ? ex.map_pose(2) : ex.player_yaw();
+  const current = ex.stat(15);
   const stamina = $('stamina');
   let overlapsWheel = false;
   if (stamina.classList.contains('show')) {
@@ -1029,24 +1032,46 @@ function refreshClosetPreview() {
 
 function drawClosetPreview(dt) {
   const view = $('closetPreview');
-  const ctx = view.getContext('2d');
   if (!closetMotion.matches) closet.angle += dt * 0.68;
-  const scale = 8, tilt = 0.68;
-  const c = Math.cos(closet.angle) * scale, s = Math.sin(closet.angle) * scale;
-  const w = closetSheet.width, d = closet.sliceDepth;
-  const cx = view.width / 2, cy = view.height * 0.84;
-  ctx.resetTransform();
-  ctx.clearRect(0, 0, view.width, view.height);
-  ctx.fillStyle = 'rgba(43, 42, 61, .18)';
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + 7, 55, 15, 0, 0, 2 * Math.PI);
-  ctx.fill();
-  ctx.imageSmoothingEnabled = false;
-  for (const z of closet.slices) {
-    ctx.setTransform(c, s * tilt, -s, c * tilt, cx, cy - z * scale);
-    ctx.drawImage(closetSheet, 0, z * d, w, d, -w / 2, -d / 2, w, d);
+  const turnSteps = 128;
+  const stepAngle = 2 * Math.PI / turnSteps;
+  const angle = closetMotion.matches ? closet.angle
+    : (Math.round(closet.angle / stepAngle) % turnSteps) * stepAngle;
+
+  // A wardrobe selection replaces the slice list and invalidates the cached angles.
+  if (closet.previewSlices !== closet.slices) {
+    closet.previewSlices = closet.slices;
+    closet.previewFrames = new Map();
   }
-  ctx.resetTransform();
+  let frame = closet.previewFrames.get(angle);
+  if (!frame) {
+    frame = document.createElement('canvas');
+    const scale = 8, tilt = 0.68;
+    const w = closetSheet.width, d = closet.sliceDepth;
+    const halfWidth = Math.max(56, Math.ceil(Math.hypot(w, d) * scale / 2) + 1);
+    frame.width = halfWidth * 2;
+    frame.height = view.height;
+    // Rasterize each cached angle on the CPU to avoid hundreds of queued GPU draws.
+    const ctx = frame.getContext('2d', { willReadFrequently: true });
+    const c = Math.cos(angle) * scale, s = Math.sin(angle) * scale;
+    const cx = frame.width / 2, cy = view.height * 0.84;
+    ctx.fillStyle = 'rgba(43, 42, 61, .18)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 7, 55, 15, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.imageSmoothingEnabled = false;
+    for (const z of closet.slices) {
+      for (let step = 0; step < scale; step++) {
+        ctx.setTransform(c, s * tilt, -s, c * tilt, cx, cy - z * scale - step);
+        ctx.drawImage(closetSheet, 0, z * d, w, d, -w / 2, -d / 2, w, d);
+      }
+    }
+    closet.previewFrames.set(angle, frame);
+  }
+  if (!view.style.filter) view.style.filter = 'brightness(1.27)';
+  const ctx = view.getContext('2d');
+  ctx.clearRect(0, 0, view.width, view.height);
+  ctx.drawImage(frame, Math.floor((view.width - frame.width) / 2), 0);
 }
 
 // ------------------------------------------------------------------ menu
@@ -1057,6 +1082,9 @@ function toggleMenu(force) {
   document.querySelector('[data-m="sound"]').textContent = snd.on ? '소리 끄기' : '소리 켜기';
 }
 $('btnMenu').onclick = () => toggleMenu();
+$('btnHint').onclick = () => {
+  if (playing() && !state.dialogOpen) latchBits |= K.hint;
+};
 $('menu').addEventListener('click', (e) => {
   const m = e.target.dataset && e.target.dataset.m;
   if (!m) return;

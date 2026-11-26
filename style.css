@@ -329,6 +329,9 @@ body.aiming #gl { cursor: crosshair; }
 @media (prefers-reduced-motion: reduce) {
   #goalMarker span { animation: none; }
 }
+body:has(#droneHelp.show) #goalMarker.edge span {
+  filter: drop-shadow(0 0 4px #ffe28a) drop-shadow(0 0 8px #ffe28a99);
+}
 @media (max-width: 760px) {
   #minimap { top: 80px; bottom: auto; }
 }
