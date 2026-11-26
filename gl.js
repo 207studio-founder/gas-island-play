@@ -1,6 +1,37 @@
 // WebGL2 sprite-stacking renderer for 기체섬 대모험 v2 (data comes from the Rust/WASM core)
 // High-resolution: objects are stacked voxel slices with true depth, terrain is a heightmap raymarch,
 // the frame is anti-aliased (FXAA) and scaled smoothly to the screen.
+// Layout appended after the original 64 floats in engine/src/render.rs.
+export const CAMERA_UNIFORMS = 87;
+const VP_OFFSET = 64;
+const EYE_OFFSET = VP_OFFSET + 16;
+const PERSP_OFFSET = EYE_OFFSET + 3;
+const FAR_OFFSET = PERSP_OFFSET + 1;
+const SOLID_OFFSET = FAR_OFFSET + 1;
+
+const CAMERA = `
+uniform mat4 u_vp;
+uniform vec3 u_eye;
+uniform float u_persp;
+uniform float u_far;
+uniform float u_island;
+vec3 skyColor(float elevation){
+  if(u_island < 0.5) return vec3(0.0);
+  return mix(vec3(0.55, 0.74, 0.86), vec3(0.22, 0.49, 0.73),
+    smoothstep(0.0, 0.65, elevation));
+}
+float fogAmount(float distanceToEye){
+  if(u_persp < 0.5) return 0.0;
+  return smoothstep(420.0, u_far, distanceToEye);
+}
+vec3 fog(vec3 color, vec3 world){
+  if(u_persp < 0.5) return color;
+  vec3 delta = world - u_eye;
+  float dist = length(delta);
+  return mix(color, skyColor(delta.z / max(dist, 1.0)), fogAmount(dist));
+}
+`;
+
 const COMMON = `#version 300 es
 precision highp float;
 precision highp int;
@@ -10,6 +41,7 @@ uniform vec2 u_view;
 uniform float u_zoom;
 uniform float u_gy;
 uniform float u_time;
+` + CAMERA + `
 vec2 rotv(vec2 w){
   vec2 d = w - u_cam;
   return vec2(d.x*u_rot.x - d.y*u_rot.y, d.x*u_rot.y + d.y*u_rot.x);
@@ -66,13 +98,18 @@ void main(){
   float c = cos(i_dim.z), s = sin(i_dim.z);
   vec2 w = i_pos.xy + vec2(l.x*c - l.y*s, l.x*s + l.y*c);
   vec3 wp = vec3(w, i_pos.z);
-  gl_Position = clipAt(proj(wp), depthKey(wp) + u_bias);
+  if(u_persp > 0.5){
+    gl_Position = u_vp * vec4(wp, 1.0);
+    gl_Position.z -= 2.0 * u_bias / max(gl_Position.w, 1.0);
+  } else {
+    gl_Position = clipAt(proj(wp), depthKey(wp) + u_bias);
+  }
   v_uv = (vec2(i_dim.w, i_uv.x) + (a_c + 0.5) * i_uv.yz) / u_atlas;
   v_col = i_col; v_misc = i_misc; v_w = wp;
 }`;
 const SLICE_FS = `#version 300 es
 precision highp float;
-` + LIGHT + `
+` + LIGHT + CAMERA + `
 uniform sampler2D u_tex;
 in vec2 v_uv; in vec4 v_col; in vec4 v_misc; in vec3 v_w;
 out vec4 o;
@@ -85,7 +122,120 @@ void main(){
   vec3 lit = emis ? c * 1.08 : c * lighting(v_w);
   lit = mix(lit, c, v_misc.x);
   lit = mix(lit, vec3(1.0), v_misc.y);
-  o = vec4(lit, 1.0);
+  o = vec4(fog(lit, v_w), 1.0);
+}`;
+
+// Render the atlas mask as a solid voxel layer when planar copies exceed
+// the sub-layer budget. A box supplies coverage; the fragment finds the first
+// occupied column and uses that point for depth, lighting and fog.
+const SOLID_VARYINGS = (direction) => `
+flat ${direction} vec4 v_col, v_misc;
+flat ${direction} vec3 v_center, v_half;
+flat ${direction} vec2 v_rot;
+flat ${direction} ivec2 v_texel, v_size;
+${direction} vec3 v_world;
+${direction} float v_depth;
+`;
+
+const SOLID_SPACE = `
+vec2 rotateLocal(vec2 p, vec2 r){
+  return vec2(p.x*r.x + p.y*r.y, -p.x*r.y + p.y*r.x);
+}
+vec2 rotateWorld(vec2 p, vec2 r){
+  return vec2(p.x*r.x - p.y*r.y, p.x*r.y + p.y*r.x);
+}
+`;
+
+const SOLID_VS = COMMON + SOLID_SPACE + SOLID_VARYINGS('out') + `
+layout(location=1) in vec4 i_pos;
+layout(location=2) in vec4 i_dim;
+layout(location=3) in vec3 i_uv;
+layout(location=4) in vec4 i_col;
+layout(location=5) in vec4 i_misc;
+const vec2 corners[6] = vec2[6](
+  vec2(-1,-1), vec2(1,-1), vec2(-1,1),
+  vec2(-1,1), vec2(1,-1), vec2(1,1)
+);
+void main(){
+  float dz = round(i_misc.w * 255.0) / 64.0;
+  v_rot = vec2(cos(i_dim.z), sin(i_dim.z));
+  v_half = vec3(i_dim.xy, dz) * 0.5;
+  v_center = i_pos.xyz + vec3(0.0, 0.0, v_half.z);
+  v_texel = ivec2(i_dim.w, i_uv.x);
+  v_size = ivec2(i_uv.yz);
+  v_col = i_col;
+  v_misc = i_misc;
+  int face = gl_VertexID / 6;
+  int axis = face / 2;
+  float sign = face % 2 == 0 ? -1.0 : 1.0;
+  vec2 corner = corners[gl_VertexID % 6];
+  vec3 local = axis == 0 ? vec3(sign, corner) :
+    (axis == 1 ? vec3(corner.x, sign, corner.y) : vec3(corner, sign));
+  vec3 delta = u_eye - v_center;
+  vec3 eye = vec3(rotateLocal(delta.xy, v_rot), delta.z);
+  vec3 forward = vec3(u_vp[0][3], u_vp[1][3], u_vp[2][3]);
+  vec3 localForward = vec3(rotateLocal(forward.xy, v_rot), forward.z);
+  float nearest = -dot(delta, forward) - dot(abs(localForward), v_half);
+  // Draw only entry faces unless clipping can erase part of an entry face.
+  if(nearest >= 1.0 && sign * eye[axis] < v_half[axis]){
+    gl_Position = vec4(3.0, 3.0, 3.0, 1.0);
+    return;
+  }
+  local *= v_half;
+  v_world = v_center + vec3(rotateWorld(local.xy, v_rot), local.z);
+  gl_Position = u_vp * vec4(v_world, 1.0);
+  v_depth = gl_Position.w;
+}`;
+
+const SOLID_FS = `#version 300 es
+precision highp float;
+precision highp int;
+` + CAMERA + LIGHT + SOLID_SPACE + SOLID_VARYINGS('in') + `
+uniform sampler2D u_tex;
+out vec4 o;
+void main(){
+  if(v_col.a < 0.99 && v_col.a < bayer4(gl_FragCoord.xy)) discard;
+  vec3 rel = u_eye - v_center;
+  vec3 eye = vec3(rotateLocal(rel.xy, v_rot), rel.z);
+  vec3 worldRay = v_world - u_eye;
+  vec3 ray = vec3(rotateLocal(worldRay.xy, v_rot), worldRay.z);
+  vec3 safeRay = mix(ray, vec3(1e-8), lessThan(abs(ray), vec3(1e-8)));
+  vec3 t0 = (-v_half - eye) / safeRay, t1 = (v_half - eye) / safeRay;
+  vec3 enter = min(t0, t1), exit = max(t0, t1);
+  float t = max(1.0 / v_depth, max(max(enter.x, enter.y), enter.z));
+  float end = min(min(exit.x, exit.y), exit.z);
+  if(t > end) discard;
+
+  vec2 texelScale = vec2(v_size) / (2.0 * v_half.xy);
+  vec2 origin = (eye.xy + v_half.xy) * texelScale;
+  vec2 vel = ray.xy * texelScale;
+  ivec2 stepDir = ivec2(mix(vec2(-1.0), vec2(1.0), greaterThan(vel, vec2(0.0))));
+  vec2 pos = clamp(origin + t * vel + vec2(stepDir) * 0.0001,
+    vec2(0.0), vec2(v_size) - 0.0001);
+  ivec2 cell = ivec2(floor(pos));
+  vec2 invVel = 1.0 / max(abs(vel), vec2(1e-12));
+  vec2 boundary = vec2(cell) + max(vec2(stepDir), vec2(0.0));
+  vec2 next = max(vec2(t), (boundary - origin) * vec2(stepDir) * invVel);
+  next = mix(next, vec2(1e20), lessThan(abs(vel), vec2(1e-8)));
+  for(int i = 0; i < 768; i++){
+    if(t > end || any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, v_size))) break;
+    vec4 texel = texelFetch(u_tex, v_texel + cell, 0);
+    if(texel.a >= 0.5){
+      vec3 world = u_eye + worldRay * t;
+      vec3 c = texel.rgb * v_col.rgb;
+      vec3 lit = texel.a < 0.9 ? c * 1.08 : c * lighting(world);
+      lit = mix(mix(lit, c, v_misc.x), vec3(1.0), v_misc.y);
+      o = vec4(fog(lit, world), 1.0);
+      vec4 clip = u_vp * vec4(world, 1.0);
+      gl_FragDepth = clamp(0.5 + 0.5 * clip.z / clip.w, 0.0, 1.0);
+      return;
+    }
+    t = min(next.x, next.y);
+    bvec2 advance = lessThanEqual(next, vec2(t));
+    cell += ivec2(advance) * stepDir;
+    next += vec2(advance) * invVel;
+  }
+  discard;
 }`;
 
 // ---------------- shadow projection (screen space, stores caster base height) ----------------
@@ -106,8 +256,13 @@ void main(){
   vec2 w = i_pos.xy + vec2(l.x*c - l.y*s, l.x*s + l.y*c);
   float h = max(i_pos.z - i_pos.w, 0.0);
   w += u_sun * h;
-  vec2 sp = proj(vec3(w, i_pos.w - 1.0));
-  gl_Position = vec4(sp / (u_view*0.5) * vec2(1.0,-1.0), 0.0, 1.0);
+  vec3 wp = vec3(w, i_pos.w - 1.0);
+  if(u_persp > 0.5){
+    gl_Position = u_vp * vec4(wp, 1.0);
+  } else {
+    vec2 sp = proj(wp);
+    gl_Position = vec4(sp / (u_view*0.5) * vec2(1.0,-1.0), 0.0, 1.0);
+  }
   v_uv = (vec2(i_dim.w, i_uv.x) + (a_c + 0.5) * i_uv.yz) / u_atlas;
   v_base = i_pos.w;
 }`;
@@ -125,12 +280,14 @@ void main(){
 // ---------------- decals (ground aligned, blended) ----------------
 const DECAL_FS = `#version 300 es
 precision highp float;
+` + CAMERA + `
 uniform sampler2D u_tex;
 in vec2 v_uv; in vec4 v_col; in vec4 v_misc; in vec3 v_w;
 out vec4 o;
 void main(){
   vec4 t = texture(u_tex, v_uv);
   float a = t.a * v_col.a;
+  if(u_persp > 0.5) a *= 1.0 - fogAmount(distance(v_w, u_eye));
   if(a < 0.01) discard;
   o = vec4(v_col.rgb, a);
 }`;
@@ -146,20 +303,28 @@ layout(location=5) in vec4 i_misc;
 uniform vec2 u_atlas;
 out vec2 v_uv; out vec4 v_col; out vec4 v_misc; out vec3 v_w;
 void main(){
-  vec2 sp = proj(i_pos.xyz) + a_c * max(i_dim.x, 1.0) * u_zoom;
-  gl_Position = clipAt(sp, depthKey(i_pos.xyz) + 2.0);
+  if(u_persp > 0.5){
+    gl_Position = u_vp * vec4(i_pos.xyz, 1.0);
+    vec2 scale = vec2(length(vec3(u_vp[0][0], u_vp[1][0], u_vp[2][0])),
+                      length(vec3(u_vp[0][1], u_vp[1][1], u_vp[2][1])));
+    gl_Position.xy += a_c * max(i_dim.x, 1.0) * scale;
+  } else {
+    vec2 sp = proj(i_pos.xyz) + a_c * max(i_dim.x, 1.0) * u_zoom;
+    gl_Position = clipAt(sp, depthKey(i_pos.xyz) + 2.0);
+  }
   v_uv = (vec2(i_dim.w, i_uv.x) + (a_c + 0.5) * i_uv.yz) / u_atlas;
   v_col = i_col; v_misc = i_misc; v_w = i_pos.xyz;
 }`;
 const PART_FS = `#version 300 es
 precision highp float;
-` + LIGHT + `
+` + LIGHT + CAMERA + `
 uniform sampler2D u_tex;
 in vec2 v_uv; in vec4 v_col; in vec4 v_misc; in vec3 v_w;
 out vec4 o;
 void main(){
   vec4 t = texture(u_tex, v_uv);
   float a = t.a * v_col.a;
+  if(u_persp > 0.5) a *= 1.0 - fogAmount(distance(v_w, u_eye));
   if(a < 0.02) discard;
   vec3 c = t.rgb * v_col.rgb;
   float e = v_misc.x;
@@ -178,6 +343,7 @@ uniform sampler2D u_hmax;
 uniform sampler2D u_shadow;
 uniform vec2 u_map;
 uniform float u_ztop;
+uniform float u_mapTop;
 uniform float u_wl;
 uniform float u_water;
 uniform float u_ocean;
@@ -261,20 +427,19 @@ vec3 waterColor(vec2 p, bool inside, vec4 hm, vec3 bed){
   if(s > 0.996 && dt > 0.3) col = vec3(1.0);
   return col;
 }
-void main(){
-  vec2 fc = gl_FragCoord.xy;
+int marchTop(vec2 fc, out vec2 p, out float z, out float H, out vec4 hm, out ivec2 cell){
   vec2 s = vec2(fc.x - u_view.x*0.5, u_view.y*0.5 - fc.y) / u_zoom;
   float zw = u_wl - 1.0;
-  float z = u_ztop;
+  z = u_ztop;
   vec2 r0 = vec2(s.x, (s.y + z) / u_gy);
-  vec2 p = u_cam + vec2(r0.x*u_rot.x + r0.y*u_rot.y, -r0.x*u_rot.y + r0.y*u_rot.x);
+  p = u_cam + vec2(r0.x*u_rot.x + r0.y*u_rot.y, -r0.x*u_rot.y + r0.y*u_rot.x);
   vec2 dz = -vec2(u_rot.y, u_rot.x) / u_gy;
   if(abs(dz.x) < 1e-4) dz.x = 1e-4;
   if(abs(dz.y) < 1e-4) dz.y = 1e-4;
   int kind = 0;
-  float H = -1.0;
-  vec4 hm = vec4(0.0);
-  ivec2 cell = ivec2(0);
+  H = -1.0;
+  hm = vec4(0.0);
+  cell = ivec2(0);
   ivec2 mapi = ivec2(u_map);
   for(int i = 0; i < 220; i++){
     if(z <= zw){ kind = 3; break; }
@@ -304,7 +469,112 @@ void main(){
     if(z - te <= H){ p += dz * (z - H); z = H; kind = 1; break; }
     p += dz * (te + 0.0015); z -= te + 0.0015;
   }
-  if(kind == 0) discard;
+  return kind;
+}
+vec3 pixelRay(vec2 fc){
+  vec2 ndc = fc / u_view * 2.0 - 1.0;
+  // The first two VP rows are the scaled right and up vectors, and the
+  // fourth is the forward vector. Undo their projection scales.
+  vec3 right = vec3(u_vp[0][0], u_vp[1][0], u_vp[2][0]);
+  vec3 up = vec3(u_vp[0][1], u_vp[1][1], u_vp[2][1]);
+  vec3 forward = vec3(u_vp[0][3], u_vp[1][3], u_vp[2][3]);
+  return normalize(forward + ndc.x * right / dot(right, right)
+    + ndc.y * up / dot(up, up));
+}
+int marchPerspective(vec3 ray, out vec2 p, out float z, out float H, out vec4 hm, out ivec2 cell){
+  H = -1.0;
+  hm = vec4(0.0);
+  cell = ivec2(0);
+  float start = 1.0 / dot(ray, vec3(u_vp[0][3], u_vp[1][3], u_vp[2][3]));
+  float end = u_far;
+  float water = u_far + 1.0;
+  float zw = u_wl - 1.0;
+  if(u_water > 0.5 && ray.z < 0.0){
+    float t = (zw - u_eye.z) / ray.z;
+    vec2 wp = u_eye.xy + ray.xy * t;
+    bool inMap = all(greaterThanEqual(wp, vec2(0.0))) && all(lessThan(wp, u_map));
+    if(t >= start && t <= end && (u_ocean > 0.5 || inMap)){
+      water = t;
+      end = t;
+    }
+  }
+  // Only march the finite part of the ray that could touch a heightmap column.
+  vec2 direction = ray.xy;
+  if(abs(direction.x) < 1e-6) direction.x = 1e-6;
+  if(abs(direction.y) < 1e-6) direction.y = 1e-6;
+  float entry = boxEntry(u_eye.xy, direction, vec2(0.0), u_map);
+  if(entry >= 0.0){
+    float mapExit = boxExit(u_eye.xy, direction, vec2(0.0), u_map);
+    end = min(end, mapExit);
+    float t = max(start, entry + 0.001);
+    if(ray.z < 0.0){
+      t = max(t, (u_mapTop - u_eye.z) / ray.z);
+    } else if(u_eye.z + t * ray.z > u_mapTop){
+      t = end + 1.0;
+    }
+    for(int i = 0; i < 1024; i++){
+      if(t > end) break;
+      vec3 point = u_eye + t * ray;
+      p = point.xy;
+      z = point.z;
+      cell = ivec2(floor(p));
+      if(any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(u_map)))) break;
+      ivec2 block = cell / 8;
+      float maxZ = floor(texelFetch(u_hmax, block, 0).r * 255.0 + 0.5) - 1.0;
+      if(z > maxZ){
+        float exit = boxExit(p, direction, vec2(block * 8), vec2(block * 8 + 8)) + 0.001;
+        if(ray.z < 0.0) exit = min(exit, (maxZ - z) / ray.z);
+        // A ray exactly on a block's top must advance even after rounding.
+        if(exit > 0.0005){
+          t += exit;
+          continue;
+        }
+      }
+      hm = texelFetch(u_hm, cell, 0);
+      H = floor(hm.r * 255.0 + 0.5) - 1.0;
+      if(z <= H) return H - z < 0.002 ? 1 : 2;
+      float exit = boxExit(p, direction, vec2(cell), vec2(cell) + 1.0);
+      if(ray.z < 0.0){
+        float hit = (H - z) / ray.z;
+        if(hit <= exit && t + hit <= end){
+          p += ray.xy * hit;
+          z = H;
+          return 1;
+        }
+      }
+      t += exit + 0.001;
+    }
+  }
+  if(water <= u_far){
+    p = u_eye.xy + water * ray.xy;
+    z = zw;
+    return 3;
+  }
+  p = vec2(0.0);
+  z = 0.0;
+  return 0;
+}
+void main(){
+  vec2 fc = gl_FragCoord.xy;
+  float zw = u_wl - 1.0;
+  ivec2 mapi = ivec2(u_map);
+  vec2 p;
+  float z, H;
+  vec4 hm;
+  ivec2 cell;
+  int kind;
+  if(u_persp > 0.5){
+    vec3 ray = pixelRay(fc);
+    kind = marchPerspective(ray, p, z, H, hm, cell);
+    if(kind == 0){
+      o = vec4(skyColor(ray.z), 1.0);
+      gl_FragDepth = 1.0;
+      return;
+    }
+  } else {
+    kind = marchTop(fc, p, z, H, hm, cell);
+    if(kind == 0) discard;
+  }
   vec3 col;
   float zh = z;
   if(kind == 3){
@@ -335,10 +605,16 @@ void main(){
     }
     col *= lighting(vec3(p, z));
   }
-  o = vec4(col, 1.0);
-  vec2 rr = rotv(p);
-  float key = rr.y + zh * u_gy;
-  gl_FragDepth = clamp(0.5 - key / 8192.0, 0.0, 1.0);
+  vec3 world = vec3(p, zh);
+  o = vec4(fog(col, world), 1.0);
+  if(u_persp > 0.5){
+    vec4 clip = u_vp * vec4(world, 1.0);
+    gl_FragDepth = clamp(0.5 + 0.5 * clip.z / clip.w, 0.0, 1.0);
+  } else {
+    vec2 rr = rotv(p);
+    float key = rr.y + zh * u_gy;
+    gl_FragDepth = clamp(0.5 - key / 8192.0, 0.0, 1.0);
+  }
 }`;
 
 // ---------------- composite (FXAA + grade) ----------------
@@ -435,6 +711,7 @@ export class Renderer {
     this.canvas = canvas;
     this.prog = {
       slice: compile(gl, SLICE_VS, SLICE_FS, 'slice'),
+      solid: compile(gl, SOLID_VS, SOLID_FS, 'solid'),
       shadow: compile(gl, SHADOW_VS, SHADOW_FS, 'shadow'),
       decal: compile(gl, SLICE_VS, DECAL_FS, 'decal'),
       part: compile(gl, PART_VS, PART_FS, 'part'),
@@ -446,6 +723,9 @@ export class Renderer {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]), gl.STATIC_DRAW);
     this.vaos = {};
     for (const k of ['objs', 'decals', 'parts']) this.vaos[k] = this.makeInstVao();
+    this.vaos.solid = this.makeInstVao(this.vaos.objs.buf);
+    gl.bindVertexArray(this.vaos.solid.vao);
+    gl.disableVertexAttribArray(0);
     this.fullVao = gl.createVertexArray();
     gl.bindVertexArray(this.fullVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
@@ -470,19 +750,26 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
   }
-  makeInstVao() {
+  makeInstVao(buf = this.gl.createBuffer()) {
     const gl = this.gl;
     const vao = gl.createVertexArray();
-    const buf = gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const inst = { vao, buf, n: 0 };
+    this.instOffset(inst, 0);
+    gl.bindVertexArray(null);
+    return inst;
+  }
+  instOffset(inst, first) {
+    const gl = this.gl;
+    gl.bindVertexArray(inst.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.buf);
     const S = 52;
     const at = (loc, n, type, norm, off) => {
       gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, n, type, norm, S, off);
+      gl.vertexAttribPointer(loc, n, type, norm, S, off + first * S);
       gl.vertexAttribDivisor(loc, 1);
     };
     at(1, 4, gl.FLOAT, false, 0);
@@ -490,8 +777,6 @@ export class Renderer {
     at(3, 3, gl.FLOAT, false, 32);
     at(4, 4, gl.UNSIGNED_BYTE, true, 44);
     at(5, 4, gl.UNSIGNED_BYTE, true, 48);
-    gl.bindVertexArray(null);
-    return { vao, buf, n: 0 };
   }
   ensureLow(w, h) {
     if (this.low.w === w && this.low.h === h) return;
@@ -552,6 +837,11 @@ export class Renderer {
     if (u.u_zoom) gl.uniform1f(u.u_zoom, U[3]);
     if (u.u_gy) gl.uniform1f(u.u_gy, U[4]);
     if (u.u_time) gl.uniform1f(u.u_time, U[5]);
+    if (u.u_vp && U[PERSP_OFFSET]) gl.uniformMatrix4fv(u.u_vp, false, U, VP_OFFSET, 16);
+    if (u.u_eye && U[PERSP_OFFSET]) gl.uniform3fv(u.u_eye, U, EYE_OFFSET, 3);
+    if (u.u_persp) gl.uniform1f(u.u_persp, U[PERSP_OFFSET] ?? 0);
+    if (u.u_far && U[PERSP_OFFSET]) gl.uniform1f(u.u_far, U[FAR_OFFSET]);
+    if (u.u_island) gl.uniform1f(u.u_island, this.island ? 1 : 0);
     if (u.u_atlas) gl.uniform2f(u.u_atlas, this.atlasW, this.atlasH);
     if (u.u_amb) gl.uniform3f(u.u_amb, U[6], U[7], U[8]);
     if (u.u_nl) gl.uniform1i(u.u_nl, this.nl);
@@ -568,10 +858,12 @@ export class Renderer {
     if (u.u_wl) gl.uniform1f(u.u_wl, U[10]);
     if (u.u_dark) gl.uniform1f(u.u_dark, U[29]);
     if (u.u_ztop) gl.uniform1f(u.u_ztop, U[23]);
+    if (u.u_mapTop) gl.uniform1f(u.u_mapTop, U[19]);
   }
   draw(U, lights, nl, opts) {
     const gl = this.gl;
     const { w, h } = this.low;
+    this.island = opts.ocean;
     this.nl = Math.min(nl, 24);
     this.lp.fill(0);
     this.lc.fill(0);
@@ -625,12 +917,19 @@ export class Renderer {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
-    // objects
-    if (this.vaos.objs.n > 0) {
+    // objects: the solid suffix uses the same uploaded instance buffer.
+    const solid = Math.min(this.vaos.objs.n, U[SOLID_OFFSET] ?? 0);
+    const flat = this.vaos.objs.n - solid;
+    if (solid > 0) {
+      this.common(this.prog.solid, U);
+      this.instOffset(this.vaos.solid, flat);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, solid);
+    }
+    if (flat > 0) {
       this.common(this.prog.slice, U);
       gl.uniform1f(this.prog.slice.u.u_bias, 0.05);
       gl.bindVertexArray(this.vaos.objs.vao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.vaos.objs.n);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, flat);
     }
     // particles
     if (this.vaos.parts.n > 0) {

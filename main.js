@@ -1,4 +1,4 @@
-import { Renderer } from './gl.js';
+import { CAMERA_UNIFORMS, Renderer } from './gl.js';
 import { Sound } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -63,6 +63,23 @@ function persistSave(value) {
     saveWarningShown = true;
     onUi(10, 0, 0, '저장 공간이 없어 저장하지 못했어요.');
   }
+}
+
+const CAM_KEY = 'gasIsland_cam';
+const SENS_KEY = 'gasIsland_sens';
+const SENSITIVITY = [
+  ['slow', '느리게', 0.0015],
+  ['normal', '보통', 0.0025],
+  ['fast', '빠르게', 0.004],
+];
+let mouseSensitivity = 1;
+function cameraMode() {
+  const mode = params.get('cam');
+  if (mode === 'top' || mode === '3p') {
+    withStorage((storage) => storage.setItem(CAM_KEY, mode));
+    return mode;
+  }
+  return readStorage(CAM_KEY);
 }
 
 // ------------------------------------------------------------------ data
@@ -135,6 +152,10 @@ async function boot() {
   ex = instance.exports;
   mem = ex.memory;
   ex.init(params.has('seed') ? (+params.get('seed') | 0) || 1 : (Math.random() * 1e9) | 0 || 1);
+  ex.set_cam_mode?.(cameraMode() === 'top' ? 1 : 0);
+  const storedSensitivity = readStorage(SENS_KEY);
+  const savedSensitivity = SENSITIVITY.findIndex(([key]) => key === storedSensitivity);
+  mouseSensitivity = savedSensitivity < 0 ? 1 : savedSensitivity;
   $('loading').textContent = '';
   document.querySelector('[data-m="closet"]').classList.toggle('off', !ex.look_count);
   storageAvailable = probeStorage();
@@ -170,7 +191,53 @@ function keyBits() {
   return b;
 }
 const playing = () => state.started && !state.ending && !state.dexOpen && !state.mapOpen && !state.menuOpen && !state.itemOpen && !state.closetOpen && !state.shopOpen;
+const thirdPerson = () => ex?.cam_mode?.() === 0;
+const cameraPlayable = () => playing() && !state.dialogOpen && $('help').classList.contains('off');
+const pointerLocked = () => document.pointerLockElement === canvas;
+let wasLocked = false;
+let lockPending = false;
+let lockRefused = false;
+let releaseForModal = false;
+let escapeUnlockUntil = 0;
+
+function releaseCameraLock() {
+  if (!lockPending && !pointerLocked()) return;
+  releaseForModal = true;
+  if (pointerLocked()) document.exitPointerLock();
+}
+
+function rejectCameraLock() {
+  lockPending = false;
+  lockRefused = true;
+  releaseForModal = false;
+}
+
+document.addEventListener('pointerlockerror', () => {
+  if (lockPending) rejectCameraLock();
+});
+document.addEventListener('pointerlockchange', () => {
+  const locked = pointerLocked();
+  lockPending = false;
+  if (locked) {
+    wasLocked = true;
+    if (releaseForModal || !cameraPlayable() || !thirdPerson()) releaseCameraLock();
+    return;
+  }
+  if (!wasLocked) return;
+  wasLocked = false;
+  mouseBits = 0;
+  latchBits &= ~(K.gas | K.spark);
+  const openMenu = !releaseForModal && cameraPlayable();
+  releaseForModal = false;
+  if (openMenu) {
+    // Chromium can deliver the unlocking Esc on either side of this event.
+    escapeUnlockUntil = performance.now() + 250;
+    toggleMenu(true);
+  }
+});
+
 addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' && (pointerLocked() || performance.now() < escapeUnlockUntil)) return;
   if (state.shopOpen) { shopKeydown(e); return; }
   if (state.closetOpen) { closetKeydown(e); return; }
   if (!$('help').classList.contains('off')) {
@@ -195,40 +262,77 @@ addEventListener('keydown', (e) => {
   keys.add(e.code);
   latchBits |= KEYMAP[e.code] || 0;
 });
-addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'Escape') escapeUnlockUntil = 0;
+});
 addEventListener('blur', () => { keys.clear(); mouseBits = 0; });
 // mouse: aim with the cursor, left = gas gun, right = spark, wheel = zoom
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true; } });
 canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') mouse.in = false; });
+document.addEventListener('mousemove', (e) => {
+  if (!pointerLocked() || !cameraPlayable() || !thirdPerson() || !(e.movementX || e.movementY)) return;
+  const radiansPerPixel = SENSITIVITY[mouseSensitivity][2];
+  ex.cam_orbit(-e.movementX * radiansPerPixel, e.movementY * radiansPerPixel * 180 / Math.PI);
+});
 canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'mouse') return;
   snd.init();
+  touchCamera = false;
   mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
   if (state.itemOpen) { ItemGet.close(); return; }
   if (state.dialogOpen) { Dialog.advance(); return; }
-  if (!playing()) return;
+  if (!cameraPlayable()) return;
   const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0;
   if (!bit) return;
-  canvas.setPointerCapture(e.pointerId);
+  if (!pointerLocked() && thirdPerson() && canvas.requestPointerLock && !lockRefused) {
+    if (lockPending) return;
+    lockPending = true;
+    try {
+      canvas.requestPointerLock()?.catch(rejectCameraLock);
+    } catch {
+      rejectCameraLock();
+    }
+    return;
+  }
+  if (!pointerLocked()) canvas.setPointerCapture(e.pointerId);
   mouseBits |= bit; latchBits |= bit;
 });
-const mouseUp = (e) => { if (e.pointerType !== 'mouse') return; const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0; mouseBits &= ~bit; };
-canvas.addEventListener('pointerup', mouseUp);
+addEventListener('mouseup', (e) => {
+  const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0;
+  mouseBits &= ~bit;
+});
 canvas.addEventListener('pointercancel', () => { mouseBits = 0; });
-canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (ex && state.started) ex.zoom_by(e.deltaY > 0 ? 1.08 : 1 / 1.08); }, { passive: false });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (!ex || !state.started) return;
+  const factor = e.deltaY > 0 ? 1.08 : 1 / 1.08;
+  if (!ex.cam_mode || ex.cam_mode() === 1) ex.zoom_by(factor);
+  else ex.cam_zoom_by(factor);
+}, { passive: false });
 function sendAim() {
-  if (!ex) return;
-  const r = canvas.getBoundingClientRect();
+  const active = cameraPlayable();
+  const locked = pointerLocked();
+  const crosshair = active && thirdPerson() && (locked || touchCamera);
+  $('crosshair').classList.toggle('off', !crosshair);
+  ex.set_aim_mode?.(crosshair ? (locked ? 1 : 2) : 0);
+  document.body.classList.toggle('aiming', active && mouse.in && !crosshair);
   const lw = state.low.w, lh = state.low.h;
+  if (crosshair) {
+    ex.aim(0, (0.42 - 0.5) * lh, 1);
+    return;
+  }
+  const r = canvas.getBoundingClientRect();
   const x = (mouse.x - r.left) / r.width * lw - lw / 2;
   const y = (mouse.y - r.top) / r.height * lh - lh / 2;
-  ex.aim(x, y, mouse.in && playing() && !state.dialogOpen ? 1 : 0);
-  document.body.classList.toggle('aiming', mouse.in && playing() && !state.dialogOpen);
+  ex.aim(x, y, mouse.in && active ? 1 : 0);
 }
 
 // touch controls
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+const hasMouse = matchMedia('(any-pointer: fine)');
+let touchCamera = isTouch && !hasMouse.matches;
 if (isTouch) document.body.classList.add('touch');
 function setupTouch() {
   const stick = $('stick'), knob = $('knob');
@@ -267,6 +371,44 @@ function setupTouch() {
   return reset;
 }
 const resetStick = setupTouch();
+setupTouchOrbit();
+
+function setupTouchOrbit() {
+  const fingers = new Map();
+  const pinchSpan = () => {
+    const [a, b] = fingers.values();
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  const canOrbit = () => thirdPerson() && cameraPlayable() && !pointerLocked();
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') touchCamera = true;
+  }, true);
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || !canOrbit() || fingers.size >= 2) return;
+    canvas.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const previous = fingers.get(e.pointerId);
+    if (!previous) return;
+    const span = fingers.size === 2 ? pinchSpan() : 0;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!canOrbit()) return;
+    if (fingers.size === 2) {
+      const nextSpan = pinchSpan();
+      if (span > 0 && nextSpan > 0) ex.cam_zoom_by(span / nextSpan);
+    } else {
+      const radiansPerPixel = 0.006;
+      const dx = e.clientX - previous.x, dy = e.clientY - previous.y;
+      if (dx || dy) ex.cam_orbit(dx * radiansPerPixel, -dy * radiansPerPixel * 180 / Math.PI);
+    }
+  });
+  const end = (e) => fingers.delete(e.pointerId);
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('lostpointercapture', end);
+}
+
 function cycleGas() {
   for (let k = 1; k <= 5; k++) {
     const g = (state.sel + k) % 5;
@@ -285,6 +427,7 @@ const Dialog = {
     const s = SPK[spk] || SPK[13];
     this.spk = spk; this.full = text; this.shown = 0; this.typing = true; this.waiting = true;
     state.dialogOpen = true;
+    releaseCameraLock();
     const d = $('dialog');
     d.classList.remove('off');
     $('dlgName').textContent = s.n;
@@ -339,6 +482,7 @@ const ItemGet = {
   open(g) {
     const d = g >= 5 ? SPARK : GAS[g];
     state.itemOpen = true;
+    releaseCameraLock();
     Dialog.close();
     $('igImg').src = `assets/art/${d.img}.webp`;
     document.querySelector('.ig-top').textContent = g >= 5 ? '새 도구를 얻었다!' : '기체 캡슐을 얻었다!';
@@ -540,6 +684,7 @@ function buildDex() {
 function toggleDex(force) {
   const open = force !== undefined ? force : !state.dexOpen;
   state.dexOpen = open;
+  if (open) releaseCameraLock();
   if (open) { buildDex(); snd.sfx(40); }
   $('dex').classList.toggle('off', !open);
 }
@@ -585,6 +730,7 @@ function toggleMap(force = !state.mapOpen) {
     return;
   }
   state.mapOpen = force;
+  if (force) releaseCameraLock();
   $('mapScreen').classList.toggle('off', !force);
   $(force ? 'mapClose' : 'btnMap').focus();
 }
@@ -664,25 +810,40 @@ function paintMap(view, full, player, yaw, goal, current, visited) {
   ctx.restore();
 }
 
+function groundHeight(U, x, y) {
+  const w = U[11], h = U[12];
+  const ix = Math.floor(x), iy = Math.floor(y);
+  if (ix < 0 || ix >= w || iy < 0 || iy >= h) return 0;
+  // The packed heightmap stores terrain height in the low byte of each pixel.
+  return new Uint8Array(mem.buffer, ex.hm_ptr() + (iy * w + ix) * 4, 1)[0];
+}
+
+function cameraPoint(x, y, z) {
+  const offset = ex.project_world(x, y, z);
+  return Array.from(new Float32Array(mem.buffer, offset, 3));
+}
+
 function updateGoalMarker(U, goal) {
   const marker = $('goalMarker');
   marker.classList.toggle('off', !goal || state.mapOpen);
   if (!goal || state.mapOpen) return;
 
-  const w = U[11], h = U[12];
   const [x, y] = goal;
-  const ix = Math.floor(x), iy = Math.floor(y);
-  const inMap = ix >= 0 && ix < w && iy >= 0 && iy < h;
-  // The packed heightmap stores terrain height in the low byte of each pixel.
-  const z = inMap ? new Uint8Array(mem.buffer, ex.hm_ptr() + (iy * w + ix) * 4, 1)[0] : 0;
-  const dx = x - U[0], dy = y - U[1];
-  const cos = Math.cos(U[2]), sin = Math.sin(U[2]);
-  const sx = (dx * cos - dy * sin) * U[3];
-  const sy = ((dx * sin + dy * cos) * U[4] - z) * U[3];
+  const z = groundHeight(U, x, y);
+  let sx, sy, inView = true;
+  if (ex.cam_mode?.() === 0) {
+    [sx, sy, inView] = cameraPoint(x, y, z);
+    if (!inView && Math.hypot(sx, sy) < 1) sy = state.low.h;
+  } else {
+    const dx = x - U[0], dy = y - U[1];
+    const cos = Math.cos(U[2]), sin = Math.sin(U[2]);
+    sx = (dx * cos - dy * sin) * U[3];
+    sy = ((dx * sin + dy * cos) * U[4] - z) * U[3];
+  }
   const rect = canvas.getBoundingClientRect();
   const px = sx * rect.width / state.low.w, py = sy * rect.height / state.low.h;
   const hw = rect.width / 2, hh = rect.height / 2;
-  const offscreen = Math.abs(px) > hw || Math.abs(py) > hh;
+  const offscreen = !inView || Math.abs(px) > hw || Math.abs(py) > hh;
   const inset = 24;
   const scale = offscreen ? Math.min((hw - inset) / Math.abs(px), (hh - inset) / Math.abs(py)) : 1;
   const mx = Math.max(inset, Math.min(rect.width - inset, hw + px * scale));
@@ -699,10 +860,19 @@ function updateBubbleCompass(U) {
   const visible = state.started && !state.ending && ex.stat(24) === 1;
   compass.classList.toggle('off', !visible);
   if (!visible) return;
-  const dx = ex.stat(22) - ex.stat(7), dy = ex.stat(23) - ex.stat(8);
-  const cos = Math.cos(U[2]), sin = Math.sin(U[2]);
-  const x = dx * cos - dy * sin;
-  const y = (dx * sin + dy * cos) * U[4];
+  const bx = ex.stat(22), by = ex.stat(23), px = ex.stat(7), py = ex.stat(8);
+  let x, y;
+  if (ex.cam_mode?.() === 0) {
+    const [sx, sy] = cameraPoint(px, py, groundHeight(U, px, py));
+    const [tx, ty] = cameraPoint(bx, by, groundHeight(U, bx, by));
+    x = tx - sx;
+    y = ty - sy;
+  } else {
+    const dx = bx - px, dy = by - py;
+    const cos = Math.cos(U[2]), sin = Math.sin(U[2]);
+    x = dx * cos - dy * sin;
+    y = (dx * sin + dy * cos) * U[4];
+  }
   compass.style.setProperty('--needle-angle', `${Math.atan2(y, x)}rad`);
 }
 
@@ -766,6 +936,7 @@ function openShop(id) {
   shop.id = id;
   shop.selected = 0;
   state.shopOpen = true;
+  releaseCameraLock();
   clearShopInput();
   $('shopTitle').textContent = shopTitles[id];
   $('shopMirror').classList.toggle('off', id !== 2);
@@ -908,6 +1079,7 @@ export function openCloset(first = false) {
       </div>
     </div>`).join('');
   state.closetOpen = true;
+  releaseCameraLock();
   keys.clear();
   latchBits = mouseBits = 0;
   updateClosetRows();
@@ -1075,9 +1247,21 @@ function drawClosetPreview(dt) {
 }
 
 // ------------------------------------------------------------------ menu
+function updateCameraMenu() {
+  $('cameraMode').textContent = '시점: ' + (thirdPerson() ? '3인칭' : '위에서 보기');
+  $('mouseSensitivity').textContent = '마우스 감도: ' + SENSITIVITY[mouseSensitivity][1];
+  $('mouseSensitivity').classList.toggle('off', isTouch && !hasMouse.matches);
+}
+
 function toggleMenu(force) {
   const open = force !== undefined ? force : !state.menuOpen;
   state.menuOpen = open;
+  if (open) {
+    releaseCameraLock();
+    updateCameraMenu();
+  } else {
+    escapeUnlockUntil = 0;
+  }
   $('menu').classList.toggle('off', !open);
   document.querySelector('[data-m="sound"]').textContent = snd.on ? '소리 끄기' : '소리 켜기';
 }
@@ -1092,6 +1276,17 @@ $('menu').addEventListener('click', (e) => {
   if (m === 'dex') { toggleMenu(false); toggleDex(true); }
   if (m === 'closet') { toggleMenu(false); openCloset(); }
   if (m === 'help') openHelp();
+  if (m === 'camera') {
+    const mode = thirdPerson() ? 1 : 0;
+    ex.set_cam_mode?.(mode);
+    withStorage((storage) => storage.setItem(CAM_KEY, mode === 1 ? 'top' : '3p'));
+    updateCameraMenu();
+  }
+  if (m === 'sensitivity') {
+    mouseSensitivity = (mouseSensitivity + 1) % SENSITIVITY.length;
+    withStorage((storage) => storage.setItem(SENS_KEY, SENSITIVITY[mouseSensitivity][0]));
+    updateCameraMenu();
+  }
   if (m === 'sound') { snd.setOn(!snd.on); toggleMenu(true); }
   if (m === 'restart') {
     if (confirm('처음부터 다시 시작할까요? 지금까지의 탐험 기록이 지워져요.')) { clearSave(); location.reload(); }
@@ -1099,6 +1294,13 @@ $('menu').addEventListener('click', (e) => {
 });
 function openHelp() {
   $('help').classList.remove('off');
+  releaseCameraLock();
+  const touchHelp = isTouch && (touchCamera || !hasMouse.matches);
+  $('keyboardHelp').classList.toggle('off', touchHelp);
+  $('touchHelp').classList.toggle('off', !touchHelp);
+  for (const line of $('help').querySelectorAll('[data-camera-help]')) {
+    line.classList.toggle('off', line.dataset.cameraHelp !== (thirdPerson() ? '3p' : 'top'));
+  }
   if (!state.started) $('title').inert = true;
   document.querySelector('[data-m="closehelp"]').focus();
 }
@@ -1194,6 +1396,7 @@ addEventListener('pagehide', saveOnLeave);
 function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return `${m}분 ${s}초`; }
 async function startEnding(fav, stamps) {
   state.ending = true;
+  releaseCameraLock();
   setTimeout(async () => {
     $('hud').classList.add('off'); $('touch').classList.add('off'); Dialog.close();
     const el = $('ending'); el.classList.remove('off');
@@ -1298,7 +1501,7 @@ function tuneQuality(dt) {
   else if (Q.ema < 13 && Q.rs < 1) { Q.rs = Math.min(1, Q.rs + 0.05); Q.t = 0; }
 }
 function render() {
-  const U = new Float32Array(mem.buffer, ex.uni_ptr(), 64);
+  const U = new Float32Array(mem.buffer, ex.uni_ptr(), ex.cam_mode ? CAMERA_UNIFORMS : 64);
   if (U[18] !== R.atlasVer) {
     R.atlasW = ex.atlas_w(); R.atlasH = ex.atlas_h();
     R.upload('atlas', R.atlasW, R.atlasH, new Uint8Array(mem.buffer, ex.atlas_ptr(), R.atlasW * R.atlasH * 4));

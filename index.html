@@ -15,6 +15,7 @@
 </head>
 <body>
 <canvas id="gl"></canvas>
+<div id="crosshair" class="off" aria-hidden="true"></div>
 
 <div id="hud" class="off">
   <div class="hud-left">
@@ -130,6 +131,10 @@
     <button data-m="dex">기체 도감</button>
     <button data-m="closet" class="off">꾸미기</button>
     <button data-m="help">조작 방법</button>
+    <div class="camera-options">
+      <button id="cameraMode" data-m="camera" type="button">시점: 3인칭</button>
+      <button id="mouseSensitivity" data-m="sensitivity" type="button">마우스 감도: 보통</button>
+    </div>
     <button data-m="sound">소리 끄기</button>
     <button data-m="restart" class="danger">처음부터 다시</button>
   </div>
@@ -138,9 +143,11 @@
 <div id="help" class="off">
   <div class="menu-card wide">
     <h2>조작 방법</h2>
-    <div class="keys">
+    <div id="keyboardHelp" class="keys">
       <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>움직이기 (벽을 향해 계속 걸으면 기어오르기)</span></div>
-      <div><kbd>마우스</kbd><span>겨누기 · 휠로 확대/축소</span></div>
+      <div data-camera-help="3p"><kbd>마우스</kbd><span>화면 클릭 → 마우스로 둘러보기, Esc로 풀기</span></div>
+      <div data-camera-help="top"><kbd>마우스</kbd><span>커서로 겨누기</span></div>
+      <div><kbd>휠</kbd><span>확대/축소</span></div>
       <div><kbd>왼쪽 클릭</kbd><span>기체 건 (꾹 누르면 계속 뿜어요)</span></div>
       <div><kbd>오른쪽 클릭</kbd><span>불꽃 던지기 (산소+불꽃=펑! · 수소+불꽃=쾅!)</span></div>
       <div><kbd>1</kbd>~<kbd>5</kbd><span>기체 바꾸기</span></div>
@@ -153,8 +160,15 @@
       <div><kbd>H</kbd><span>/ 힌트 버튼: 후후에게 지금 할 일 힌트 듣기</span></div>
       <div><kbd>Tab</kbd><span>기체 도감</span></div>
     </div>
+    <div id="touchHelp" class="keys off">
+      <div><kbd>왼쪽 동그라미</kbd><span>움직이기</span></div>
+      <div data-camera-help="3p"><kbd>빈 화면</kbd><span>한 손가락으로 둘러보기 · 두 손가락으로 확대/축소</span></div>
+      <div data-camera-help="3p"><kbd>X</kbd><kbd>C</kbd><span>조준점으로 기체 뿌리기 · 불꽃 던지기</span></div>
+      <div data-camera-help="top"><kbd>X</kbd><kbd>C</kbd><span>바라보는 방향으로 기체 뿌리기 · 불꽃 던지기</span></div>
+      <div><kbd>A</kbd><span>말하기 · 살펴보기 · 대화 넘기기</span></div>
+      <div><kbd>기체 바꾸기</kbd><kbd>구르기</kbd><kbd>바이크</kbd><span>화면의 버튼을 눌러요</span></div>
+    </div>
     <p class="tip">산소: 불을 키우고 숨쉬기(다쳤을 때 E 꾹) · 이산화 탄소: 불 끄기, 콜라병 로켓 · 질소: 방석으로 막기, 에어백 · 수소: 연료, 불꽃과 만나면 쾅! · 헬륨: 둥실 뜨기, 천천히 내려오기, 적 날려 보내기</p>
-    <p class="tip">태블릿에서는 왼쪽 동그라미로 움직이고, 오른쪽 버튼을 눌러요.</p>
     <button data-m="closehelp">알겠어요</button>
   </div>
 </div>
