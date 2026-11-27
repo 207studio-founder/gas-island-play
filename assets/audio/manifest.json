@@ -1,0 +1,47 @@
+{
+  "sfx": {
+    "0": [
+      "sfx-step-1.mp3",
+      "sfx-step-2.mp3",
+      "sfx-step-3.mp3"
+    ],
+    "2": "sfx-spray.mp3",
+    "3": "sfx-fire-up.mp3",
+    "4": "sfx-hiss.mp3",
+    "5": "sfx-inflate.mp3",
+    "6": "sfx-pop.mp3",
+    "7": "sfx-jump.mp3",
+    "8": "sfx-land.mp3",
+    "9": "sfx-hurt.mp3",
+    "10": "sfx-bubble.mp3",
+    "11": "sfx-solve.mp3",
+    "12": "sfx-rumble.mp3",
+    "13": "sfx-fizz.mp3",
+    "14": "sfx-poof.mp3",
+    "15": "sfx-drone.mp3",
+    "16": "sfx-splash.mp3",
+    "17": "sfx-stamp.mp3",
+    "18": "sfx-switch.mp3",
+    "20": "sfx-car.mp3",
+    "21": "sfx-heal.mp3",
+    "23": "sfx-warp.mp3",
+    "24": "sfx-horn.mp3",
+    "25": "sfx-whoosh.mp3",
+    "26": "sfx-err.mp3",
+    "27": "sfx-pick.mp3",
+    "28": "sfx-spark.mp3",
+    "29": "sfx-burst.mp3",
+    "30": "sfx-boom.mp3",
+    "31": "sfx-crack.mp3",
+    "32": "sfx-ting.mp3"
+  },
+  "music": {
+    "1": "music-title.mp3",
+    "2": "music-field.mp3",
+    "4": "music-cave.mp3",
+    "5": "music-finale.mp3",
+    "6": "music-inside.mp3",
+    "7": "music-ending.mp3",
+    "8": "music-boss.mp3"
+  }
+}

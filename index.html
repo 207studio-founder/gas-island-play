@@ -16,6 +16,7 @@
 <body>
 <canvas id="gl"></canvas>
 <div id="crosshair" class="off" aria-hidden="true"></div>
+<div id="mouseLookHint" class="off">화면을 클릭하면 마우스로 둘러봐요</div>
 
 <div id="hud" class="off">
   <div class="hud-left">
@@ -46,7 +47,7 @@
 <div id="banner"></div>
 <div id="prompt"></div>
 <div id="toast"></div>
-<div id="cue"><b>지금!</b> E 를 눌러 질소 에어백!</div>
+<div id="cue"><b>지금!</b> <span id="cueText">R 을 눌러 질소 에어백!</span></div>
 <div id="stamina"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="14"/><circle class="fg" cx="18" cy="18" r="14"/></svg></div>
 <div id="droneHelp">드론 조종 중 · 방향키로 날기 · F (터치 A)로 집기/내려놓기</div>
 <div id="stamp"></div>
@@ -135,7 +136,10 @@
       <button id="cameraMode" data-m="camera" type="button">시점: 3인칭</button>
       <button id="mouseSensitivity" data-m="sensitivity" type="button">마우스 감도: 보통</button>
     </div>
-    <button data-m="sound">소리 끄기</button>
+    <div class="sound-options" role="group" aria-label="소리 설정">
+      <button data-sound="music" type="button">배경음악 끄기</button>
+      <button data-sound="effects" type="button">효과음 끄기</button>
+    </div>
     <button data-m="restart" class="danger">처음부터 다시</button>
   </div>
 </div>
@@ -151,12 +155,12 @@
       <div><kbd>왼쪽 클릭</kbd><span>기체 건 (꾹 누르면 계속 뿜어요)</span></div>
       <div><kbd>오른쪽 클릭</kbd><span>불꽃 던지기 (산소+불꽃=펑! · 수소+불꽃=쾅!)</span></div>
       <div><kbd>1</kbd>~<kbd>5</kbd><span>기체 바꾸기</span></div>
-      <div><kbd>E</kbd><span>나에게 쓰기 (산소 호흡 · 질소 방석 · 헬륨 풍선)</span></div>
+      <div><kbd>R</kbd><span>나에게 쓰기 (산소 호흡 · 질소 방석 · 헬륨 풍선)</span></div>
       <div><kbd>스페이스</kbd><span>구르기 (공중에서는 헬륨 글라이더)</span></div>
       <div><kbd>Shift</kbd><span>달리기 · 바이크 부스트 (엔진 Lv2)</span></div>
       <div><kbd>B</kbd><span>수소 바이크 타기/내리기</span></div>
       <div><kbd>F</kbd><span>말하기 · 살펴보기 · 대화 넘기기 · 수소 충전</span></div>
-      <div><kbd>Q</kbd><kbd>R</kbd><span>화면 돌리기</span></div>
+      <div><kbd>Q</kbd><kbd>E</kbd><span>화면 돌리기</span></div>
       <div><kbd>H</kbd><span>/ 힌트 버튼: 후후에게 지금 할 일 힌트 듣기</span></div>
       <div><kbd>Tab</kbd><span>기체 도감</span></div>
     </div>
@@ -168,7 +172,7 @@
       <div><kbd>A</kbd><span>말하기 · 살펴보기 · 대화 넘기기</span></div>
       <div><kbd>기체 바꾸기</kbd><kbd>구르기</kbd><kbd>바이크</kbd><span>화면의 버튼을 눌러요</span></div>
     </div>
-    <p class="tip">산소: 불을 키우고 숨쉬기(다쳤을 때 E 꾹) · 이산화 탄소: 불 끄기, 콜라병 로켓 · 질소: 방석으로 막기, 에어백 · 수소: 연료, 불꽃과 만나면 쾅! · 헬륨: 둥실 뜨기, 천천히 내려오기, 적 날려 보내기</p>
+    <p id="gasTip" class="tip">산소: 불을 키우고 숨쉬기(다쳤을 때 R 꾹) · 이산화 탄소: 불 끄기, 콜라병 로켓 · 질소: 방석으로 막기, 에어백 · 수소: 연료, 불꽃과 만나면 쾅! · 헬륨: 둥실 뜨기, 천천히 내려오기, 적 날려 보내기</p>
     <button data-m="closehelp">알겠어요</button>
   </div>
 </div>
@@ -185,6 +189,10 @@
       <button id="btnNew" class="big">새로 시작</button>
       <button id="btnCont" class="big alt off">이어하기</button>
       <button id="btnHelp2" class="small">조작 방법</button>
+    </div>
+    <div class="sound-options" role="group" aria-label="소리 설정">
+      <button data-sound="music" class="small" type="button">배경음악 끄기</button>
+      <button data-sound="effects" class="small" type="button">효과음 끄기</button>
     </div>
     <p id="saveNotice" class="title-notice off" role="status"></p>
     <div class="title-gases">

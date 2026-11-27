@@ -18,6 +18,7 @@ canvas#gl { position: fixed; inset: 0; width: 100vw; height: 100vh; display: blo
 #crosshair::before, #crosshair::after { content: ''; position: absolute; background: white; box-shadow: 0 0 2px 1px #202238; border-radius: 1px; }
 #crosshair::before { inset: 6px 0; }
 #crosshair::after { inset: 0 6px; }
+#mouseLookHint { position: fixed; left: 50%; bottom: 58px; transform: translateX(-50%); padding: 4px 10px; border-radius: 999px; background: rgba(20, 22, 40, .75); color: #fff; font-size: 14px; white-space: nowrap; pointer-events: none; z-index: 6; }
 button { font-family: inherit; cursor: pointer; }
 .off { display: none !important; }
 
@@ -199,6 +200,9 @@ button { font-family: inherit; cursor: pointer; }
 #menu { z-index: 15; }
 .camera-options { display: grid; gap: 7px; padding: 9px 0; border-block: 1px solid #e4d6bf; }
 .camera-options button { padding: 6px 10px; font-size: 17px; }
+.sound-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.sound-options button { flex: 1 0 auto; }
+#title .sound-options { align-self: flex-start; }
 #help, #nameForm { z-index: 21; }
 .menu-card { background: var(--paper); border-radius: 26px; padding: 22px 26px; box-shadow: var(--shadow); width: min(360px, 90vw); display: flex; flex-direction: column; gap: 10px; text-align: center; border: 4px solid #fff; }
 .menu-card.wide { width: min(560px, 92vw); max-height: calc(100dvh - 20px); overflow: auto; }
@@ -556,7 +560,7 @@ body.touch .ig-card { max-height: calc(100dvh - var(--safe-top) - var(--safe-bot
   body.touch .title-gases img { width: 42px; height: 42px; }
   body.touch .title-notice { margin: 0; }
   body.touch #menu .menu-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 530px); gap: 7px; padding: 10px 16px; }
-  body.touch #menu :is(h2, .camera-options) { grid-column: 1 / -1; }
+  body.touch #menu :is(h2, .camera-options, .sound-options) { grid-column: 1 / -1; }
   body.touch #menu .camera-options { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 5px 0; }
   body.touch .menu-card { padding-block: 12px; }
   body.touch #dlgPortrait { width: 78px; height: 78px; border-radius: 17px; }

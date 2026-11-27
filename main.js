@@ -1,5 +1,4 @@
 import { CAMERA_UNIFORMS, Renderer } from './gl.js';
-import { Sound } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -127,7 +126,36 @@ GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp`
 const canvas = $('gl');
 let R;
 try { R = new Renderer(canvas); } catch (e) { fatal('이 브라우저에서는 게임을 실행할 수 없어요.<br>크롬이나 엣지 최신 버전으로 열어 주세요.<br><small>' + e.message + '</small>'); throw e; }
-const snd = new Sound(withStorage);
+const oldSound = readStorage('gasIsland_sound');
+const soundPreferences = {
+  music: (readStorage('gasIsland_music') ?? oldSound) !== 'off',
+  effects: (readStorage('gasIsland_effects') ?? oldSound) !== 'off',
+};
+let snd, earlySoundContext, pendingSong;
+function initSound() {
+  if (snd) {
+    snd.init();
+    return;
+  }
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  earlySoundContext ??= new Audio();
+  if (earlySoundContext.state === 'suspended') earlySoundContext.resume().catch(() => {});
+}
+function playMusic(id) {
+  pendingSong = id;
+  snd?.music(id);
+}
+function loadSound() {
+  import('./audio.js').then(({ Sound }) => {
+    snd = new Sound(soundPreferences);
+    if (pendingSong != null) snd.music(pendingSong);
+    if (earlySoundContext) {
+      snd.init(earlySoundContext);
+      earlySoundContext = null;
+    }
+  }).catch(() => {});
+}
 let ex = null, mem = null;
 const dec = new TextDecoder();
 const str = (p, n) => dec.decode(new Uint8Array(mem.buffer, p, n));
@@ -140,8 +168,8 @@ const imports = {
     js_log: (p, n) => console.log('[wasm]', str(p, n)),
     js_say: (s, p, n) => Dialog.say(s, str(p, n)),
     js_ui: (k, a, b, p, n) => onUi(k, a, b, str(p, n)),
-    js_sfx: (id, v, pi) => snd.sfx(id, v, pi),
-    js_music: (id) => snd.music(id),
+    js_sfx: (id, v, pi) => snd?.sfx(id, v, pi),
+    js_music: playMusic,
   },
 };
 
@@ -163,6 +191,7 @@ async function boot() {
   $('btnCont').classList.toggle('off', !storageAvailable || !readStorage(SAVE_KEY));
   if (!storageAvailable) titleNotice(STORAGE_NOTICE);
   requestAnimationFrame(loop);
+  loadSound();
   // Teacher/testing fast path, after the engine has finished booting.
   if (params.get('auto') === '1') setTimeout(() => { state.name = '선생님'; startGame(false); }, 600);
 }
@@ -174,8 +203,8 @@ const KEYMAP = {
   ArrowUp: K.up, KeyW: K.up, ArrowDown: K.down, KeyS: K.down, ArrowLeft: K.left, KeyA: K.left, ArrowRight: K.right, KeyD: K.right,
   KeyF: K.a, Enter: K.a, NumpadEnter: K.a,
   Space: K.dodge, ShiftLeft: K.sprint, ShiftRight: K.sprint,
-  KeyQ: K.rotl, KeyR: K.rotr,
-  KeyX: K.gas, KeyC: K.spark, KeyE: K.self, KeyB: K.bike, KeyH: K.hint,
+  KeyQ: K.rotl, KeyE: K.rotr,
+  KeyX: K.gas, KeyC: K.spark, KeyR: K.self, KeyB: K.bike, KeyH: K.hint,
   Digit1: 1024, Digit2: 2048, Digit3: 4096, Digit4: 8192, Digit5: 16384,
   Numpad1: 1024, Numpad2: 2048, Numpad3: 4096, Numpad4: 8192, Numpad5: 16384,
 };
@@ -195,8 +224,9 @@ const thirdPerson = () => ex?.cam_mode?.() === 0;
 const cameraPlayable = () => playing() && !state.dialogOpen && $('help').classList.contains('off');
 const pointerLocked = () => document.pointerLockElement === canvas;
 let wasLocked = false;
-let lockPending = false;
+let lockPending = null;
 let lockRefused = false;
+let resumeCameraAfterDialogue = false;
 let releaseForModal = false;
 let escapeUnlockUntil = 0;
 
@@ -207,9 +237,38 @@ function releaseCameraLock() {
 }
 
 function rejectCameraLock() {
-  lockPending = false;
-  lockRefused = true;
+  if (!lockPending) return;
+  if (lockPending === 'canvas') lockRefused = true;
+  lockPending = null;
   releaseForModal = false;
+}
+
+function requestCameraLock(source) {
+  if (!cameraPlayable() || !thirdPerson() || pointerLocked() || !canvas.requestPointerLock) return false;
+  if (lockRefused) return false;
+  if (lockPending) return true;
+  lockPending = source;
+  try {
+    canvas.requestPointerLock()?.catch(rejectCameraLock);
+  } catch {
+    rejectCameraLock();
+  }
+  return true;
+}
+
+function desktopCameraGesture(event) {
+  return event?.isTrusted === true
+    && (!isTouch || hasMouse.matches)
+    && (!event.pointerType || event.pointerType === 'mouse')
+    && navigator.userActivation?.isActive !== false;
+}
+
+function withResumeCamera(action) {
+  return (event) => {
+    const wasPlayable = cameraPlayable();
+    action(event);
+    if (!wasPlayable && !resumeCameraAfterDialogue && desktopCameraGesture(event)) requestCameraLock('resume');
+  };
 }
 
 document.addEventListener('pointerlockerror', () => {
@@ -217,7 +276,7 @@ document.addEventListener('pointerlockerror', () => {
 });
 document.addEventListener('pointerlockchange', () => {
   const locked = pointerLocked();
-  lockPending = false;
+  lockPending = null;
   if (locked) {
     wasLocked = true;
     if (releaseForModal || !cameraPlayable() || !thirdPerson()) releaseCameraLock();
@@ -236,7 +295,7 @@ document.addEventListener('pointerlockchange', () => {
   }
 });
 
-addEventListener('keydown', (e) => {
+addEventListener('keydown', withResumeCamera((e) => {
   if (portraitBlocked()) return;
   if (e.code === 'Escape' && (pointerLocked() || performance.now() < escapeUnlockUntil)) return;
   if (state.shopOpen) { shopKeydown(e); return; }
@@ -252,17 +311,17 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
-  snd.init();
+  initSound();
   if (e.repeat) return;
   if (e.code === 'KeyM') { toggleMap(); return; }
   if (e.code === 'Tab' || e.code === 'KeyI') { if (state.started && !state.ending) toggleDex(); return; }
   if (e.code === 'Escape') { if (state.dexOpen) toggleDex(false); else if (state.started && !state.ending) toggleMenu(); return; }
   if (state.dexOpen || state.menuOpen) return;
-  if (state.itemOpen) { if (['KeyF', 'Enter', 'Space'].includes(e.code)) ItemGet.close(); return; }
-  if (state.dialogOpen) { if (['KeyF', 'Enter', 'Space', 'NumpadEnter'].includes(e.code)) Dialog.advance(); return; }
+  if (state.itemOpen) { if (['KeyF', 'Enter', 'Space'].includes(e.code)) ItemGet.close(e); return; }
+  if (state.dialogOpen) { if (['KeyF', 'Enter', 'Space', 'NumpadEnter'].includes(e.code)) Dialog.advance(e); return; }
   keys.add(e.code);
   latchBits |= KEYMAP[e.code] || 0;
-});
+}));
 addEventListener('keyup', (e) => {
   keys.delete(e.code);
   if (e.code === 'Escape') escapeUnlockUntil = 0;
@@ -277,29 +336,20 @@ document.addEventListener('mousemove', (e) => {
   const radiansPerPixel = SENSITIVITY[mouseSensitivity][2];
   ex.cam_orbit(-e.movementX * radiansPerPixel, e.movementY * radiansPerPixel * 180 / Math.PI);
 });
-canvas.addEventListener('pointerdown', (e) => {
+canvas.addEventListener('pointerdown', withResumeCamera((e) => {
   if (e.pointerType !== 'mouse') return;
-  snd.init();
+  initSound();
   touchCamera = false;
   mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
-  if (state.itemOpen) { ItemGet.close(); return; }
-  if (state.dialogOpen) { Dialog.advance(); return; }
+  if (state.itemOpen) { ItemGet.close(e); return; }
+  if (state.dialogOpen) { Dialog.advance(e); return; }
   if (!cameraPlayable()) return;
   const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0;
   if (!bit) return;
-  if (!pointerLocked() && thirdPerson() && canvas.requestPointerLock && !lockRefused) {
-    if (lockPending) return;
-    lockPending = true;
-    try {
-      canvas.requestPointerLock()?.catch(rejectCameraLock);
-    } catch {
-      rejectCameraLock();
-    }
-    return;
-  }
+  if (requestCameraLock('canvas')) return;
   if (!pointerLocked()) canvas.setPointerCapture(e.pointerId);
   mouseBits |= bit; latchBits |= bit;
-});
+}));
 addEventListener('mouseup', (e) => {
   const bit = e.button === 0 ? K.gas : e.button === 2 ? K.spark : 0;
   mouseBits &= ~bit;
@@ -315,8 +365,10 @@ canvas.addEventListener('wheel', (e) => {
 function sendAim() {
   const active = cameraPlayable();
   const locked = pointerLocked();
-  const crosshair = active && thirdPerson() && (locked || touchCamera);
+  const mouseLook = active && thirdPerson();
+  const crosshair = mouseLook && (locked || touchCamera);
   $('crosshair').classList.toggle('off', !crosshair);
+  $('mouseLookHint').classList.toggle('off', !(mouseLook && !locked && (!isTouch || hasMouse.matches)));
   ex.set_aim_mode?.(crosshair ? (locked ? 1 : 2) : 0);
   document.body.classList.toggle('aiming', active && mouse.in && !crosshair);
   const lw = state.low.w, lh = state.low.h;
@@ -355,7 +407,7 @@ function setupTouch() {
     joy.x = m < 0.18 ? 0 : nx; joy.y = m < 0.18 ? 0 : ny;
   };
   stick.addEventListener('pointerdown', (e) => {
-    snd.init();
+    initSound();
     sid = e.pointerId; stick.setPointerCapture(sid);
     const r = stick.getBoundingClientRect(); cx = r.left + r.width / 2; cy = r.top + r.height / 2;
     move(e.clientX, e.clientY);
@@ -365,7 +417,7 @@ function setupTouch() {
   const end = (e) => { if (e.pointerId === sid) reset(); };
   stick.addEventListener('pointerup', end); stick.addEventListener('pointercancel', end);
   const btn = (el, bit, onDown) => {
-    el.addEventListener('pointerdown', (e) => { e.preventDefault(); snd.init(); el.setPointerCapture(e.pointerId); if (onDown && onDown()) return; touchBits |= bit; latchBits |= bit; });
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); initSound(); el.setPointerCapture(e.pointerId); if (onDown && onDown()) return; touchBits |= bit; latchBits |= bit; });
     const up = () => { touchBits &= ~bit; };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
   };
@@ -437,16 +489,50 @@ function cycleGas() {
   }
 }
 
+const TOUCH_SELF_USE = [
+  ['R로 산소 호흡', "'나에게' 버튼으로 산소 호흡"],
+  ['R로 질소 에어백', "'나에게' 버튼으로 질소 에어백"],
+  ['(R)', "('나에게' 버튼)"],
+  ['한 번 더 R!', "한 번 더 '나에게'!"],
+  ['나에게 쓸 때는 R!', "나에게 쓸 때는 '나에게' 버튼!"],
+  ['R을 꾹 누르세요', "'나에게' 버튼을 꾹 누르세요"],
+  ['R을 꾹 누르고', "'나에게' 버튼을 꾹 누르고"],
+  ['R을 누르면', "'나에게' 버튼을 누르면"],
+  ['R을 눌러', "'나에게' 버튼을 눌러"],
+  ['R 을 눌러', "'나에게'를 눌러"],
+  ['다쳤을 때 R 꾹', "다쳤을 때 '나에게' 버튼 꾹"],
+];
+
+function touchSelfUseText(text) {
+  if (!isTouch) return text;
+  for (const [keyPhrase, buttonPhrase] of TOUCH_SELF_USE) {
+    text = text.replaceAll(keyPhrase, buttonPhrase);
+  }
+  return text;
+}
+
+for (const id of ['cueText', 'gasTip']) {
+  const text = $(id);
+  text.textContent = touchSelfUseText(text.textContent);
+}
+
 // tap on dialog/item to advance
-$('dialog').addEventListener('pointerdown', (e) => { e.preventDefault(); snd.init(); Dialog.advance(); });
-$('itemget').addEventListener('pointerdown', (e) => { e.preventDefault(); ItemGet.close(); });
+$('dialog').addEventListener('pointerdown', withResumeCamera((e) => {
+  e.preventDefault();
+  initSound();
+  Dialog.advance(e);
+}));
+$('itemget').addEventListener('pointerdown', withResumeCamera((e) => {
+  e.preventDefault();
+  ItemGet.close(e);
+}));
 
 // ------------------------------------------------------------------ dialog
 const Dialog = {
   full: '', shown: 0, spk: 0, typing: false, acc: 0, waiting: false,
   say(spk, text) {
     const s = SPK[spk] || SPK[13];
-    this.spk = spk; this.full = text; this.shown = 0; this.typing = true; this.waiting = true;
+    this.spk = spk; this.full = touchSelfUseText(text); this.shown = 0; this.typing = true; this.waiting = true;
     state.dialogOpen = true;
     releaseCameraLock();
     const d = $('dialog');
@@ -470,7 +556,7 @@ const Dialog = {
       this.acc -= 1;
       const ch = this.full[this.shown++];
       changed = true;
-      if (!SPK[this.spk]?.sign && this.shown % 2 === 1 && /[가-힣A-Za-z0-9]/.test(ch)) snd.voice(this.spk, ch);
+      if (!SPK[this.spk]?.sign && this.shown % 2 === 1 && /[가-힣A-Za-z0-9]/.test(ch)) snd?.voice(this.spk, ch);
     }
     if (changed) $('dlgText').textContent = this.full.slice(0, this.shown);
     if (this.shown >= this.full.length) this.finish();
@@ -482,14 +568,15 @@ const Dialog = {
     $('dlgNext').classList.add('show');
     $('dlgPortrait').classList.remove('talk');
   },
-  advance() {
+  advance(event) {
     if (!state.dialogOpen) return;
     if (this.typing) { this.finish(); return; }
     if (!this.waiting) return;
     this.waiting = false;
-    snd.sfx(41);
+    snd?.sfx(41);
     $('dlgNext').classList.remove('show');
     ex.dialog_next();
+    resumeCameraAfterDialogue = desktopCameraGesture(event);
   },
   close() {
     state.dialogOpen = false;
@@ -514,14 +601,15 @@ const ItemGet = {
     $('igUses').innerHTML = d.uses.map((u) => `<span>${u}</span>`).join('');
     document.querySelector('.ig-card').style.borderColor = d.c;
     $('itemget').classList.remove('off');
-    snd.jingle('item');
+    snd?.jingle('item');
     this.t0 = performance.now();
   },
-  close() {
+  close(event) {
     if (!state.itemOpen || performance.now() - this.t0 < 700) return;
     state.itemOpen = false;
     $('itemget').classList.add('off');
     ex.dialog_next();
+    resumeCameraAfterDialogue = desktopCameraGesture(event);
   },
 };
 
@@ -545,7 +633,7 @@ function renderHud() {
   });
   $('gasbar').innerHTML = g;
   const sg = GAS[state.sel];
-  const controls = isTouch ? '<b>X</b> 뿌리기 · 나에게 버튼' : '1~5 바꾸기 · <b>왼쪽 클릭</b> 뿌리기 · <b>E</b> 나에게';
+  const controls = isTouch ? '<b>X</b> 뿌리기 · 나에게 버튼' : '1~5 바꾸기 · <b>왼쪽 클릭</b> 뿌리기 · <b>R</b> 나에게';
   $('gashint').innerHTML = state.gases ? `<span style="color:${sg.c};text-shadow:0 1px 2px #000">${sg.name}</span> · ${controls}` : '';
   $('bubN').textContent = state.bubbles;
 }
@@ -590,7 +678,7 @@ function onUi(k, a, b, s) {
       const el = $('objective');
       if (!s) { el.classList.add('hide'); break; }
       el.classList.remove('hide');
-      $('objText').textContent = s;
+      $('objText').textContent = touchSelfUseText(s);
       el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
       break;
     }
@@ -615,7 +703,7 @@ function onUi(k, a, b, s) {
     case 9: startEnding(a, b); break;
     case 10: {
       const el = $('toast');
-      el.textContent = isTouch ? s.replace('E로 산소 호흡', "'나에게' 버튼으로 산소 호흡") : s;
+      el.textContent = touchSelfUseText(s);
       el.classList.add('show');
       clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 1800);
       break;
@@ -709,12 +797,14 @@ function toggleDex(force) {
   const open = force !== undefined ? force : !state.dexOpen;
   state.dexOpen = open;
   if (open) releaseCameraLock();
-  if (open) { buildDex(); snd.sfx(40); }
+  if (open) { buildDex(); snd?.sfx(40); }
   $('dex').classList.toggle('off', !open);
 }
-$('btnDex').onclick = () => toggleDex();
-$('dexClose').onclick = () => toggleDex(false);
-$('dex').addEventListener('pointerdown', (e) => { if (e.target.id === 'dex') toggleDex(false); });
+$('btnDex').onclick = withResumeCamera(() => toggleDex());
+$('dexClose').onclick = withResumeCamera(() => toggleDex(false));
+$('dex').addEventListener('pointerdown', withResumeCamera((e) => {
+  if (e.target.id === 'dex') toggleDex(false);
+}));
 
 // ------------------------------------------------------------------ island map
 const mapPixels = document.createElement('canvas');
@@ -749,7 +839,7 @@ function toggleMap(force = !state.mapOpen) {
     }
     keys.clear();
     latchBits = mouseBits = 0;
-    snd.sfx(40);
+    snd?.sfx(40);
   } else if (!state.mapOpen) {
     return;
   }
@@ -758,9 +848,11 @@ function toggleMap(force = !state.mapOpen) {
   $('mapScreen').classList.toggle('off', !force);
   $(force ? 'mapClose' : 'btnMap').focus();
 }
-$('btnMap').onclick = () => toggleMap();
-$('mapClose').onclick = () => toggleMap(false);
-$('mapScreen').addEventListener('pointerdown', (e) => { if (e.target.id === 'mapScreen') toggleMap(false); });
+$('btnMap').onclick = withResumeCamera(() => toggleMap());
+$('mapClose').onclick = withResumeCamera(() => toggleMap(false));
+$('mapScreen').addEventListener('pointerdown', withResumeCamera((e) => {
+  if (e.target.id === 'mapScreen') toggleMap(false);
+}));
 
 function paintMap(view, full, player, yaw, goal, current, visited) {
   const w = view.clientWidth, h = view.clientHeight;
@@ -968,7 +1060,7 @@ function openShop(id) {
   shopPanel.classList.remove('off');
   shopRows.scrollTop = 0;
   shopPanel.focus();
-  snd.sfx(40);
+  snd?.sfx(40);
 }
 
 function closeShop() {
@@ -1028,7 +1120,7 @@ function buyShopRow() {
   const row = shopRows.children[shop.selected];
   if (!row) return;
   if (ex.shop_buy(shop.id, shop.selected)) {
-    snd.sfx(27);
+    snd?.sfx(27);
     renderShop();
   } else {
     row.scrollIntoView({ block: 'nearest' });
@@ -1068,8 +1160,8 @@ function chooseShopRow(e) {
 shopRows.addEventListener('click', chooseShopRow);
 shopRows.addEventListener('focusin', chooseShopRow);
 $('shopBuy').onclick = buyShopRow;
-$('shopClose').onclick = closeShop;
-$('shopMirror').onclick = () => { closeShop(); openCloset(); };
+$('shopClose').onclick = withResumeCamera(closeShop);
+$('shopMirror').onclick = withResumeCamera(() => { closeShop(); openCloset(); });
 
 // ------------------------------------------------------------------ wardrobe
 const closetOptions = [
@@ -1195,7 +1287,7 @@ $('closetRandom').onclick = () => {
   refreshClosetPreview();
   updateClosetRows();
 };
-$('closetDone').onclick = closeCloset;
+$('closetDone').onclick = withResumeCamera(closeCloset);
 
 function refreshClosetPreview() {
   const size = ex.look_preview_size();
@@ -1277,6 +1369,36 @@ function updateCameraMenu() {
   $('mouseSensitivity').classList.toggle('off', isTouch && !hasMouse.matches);
 }
 
+const soundOptions = document.querySelectorAll('[data-sound]');
+function updateSoundOptions() {
+  for (const button of soundOptions) {
+    const channel = button.dataset.sound;
+    const name = channel === 'music' ? '배경음악' : '효과음';
+    button.textContent = name + (soundPreferences[channel] ? ' 끄기' : ' 켜기');
+  }
+}
+for (const button of soundOptions) {
+  button.addEventListener('click', () => {
+    const channel = button.dataset.sound;
+    const on = soundPreferences[channel] = !soundPreferences[channel];
+    withStorage((storage) => storage.setItem('gasIsland_' + channel, on ? 'on' : 'off'));
+    if (channel === 'music') snd?.setMusic(on);
+    else snd?.setEffects(on);
+    updateSoundOptions();
+  });
+}
+updateSoundOptions();
+
+function firstSoundGesture(event) {
+  if (!event.isTrusted || portraitBlocked()) return;
+  document.removeEventListener('click', firstSoundGesture);
+  document.removeEventListener('keydown', firstSoundGesture);
+  initSound();
+  if (!state.started && pendingSong == null) playMusic(1);
+}
+document.addEventListener('click', firstSoundGesture);
+document.addEventListener('keydown', firstSoundGesture);
+
 function toggleMenu(force) {
   const open = force !== undefined ? force : !state.menuOpen;
   state.menuOpen = open;
@@ -1287,13 +1409,12 @@ function toggleMenu(force) {
     escapeUnlockUntil = 0;
   }
   $('menu').classList.toggle('off', !open);
-  document.querySelector('[data-m="sound"]').textContent = snd.on ? '소리 끄기' : '소리 켜기';
 }
-$('btnMenu').onclick = () => toggleMenu();
+$('btnMenu').onclick = withResumeCamera(() => toggleMenu());
 $('btnHint').onclick = () => {
   if (playing() && !state.dialogOpen) latchBits |= K.hint;
 };
-$('menu').addEventListener('click', (e) => {
+$('menu').addEventListener('click', withResumeCamera((e) => {
   const m = e.target.dataset && e.target.dataset.m;
   if (!m) return;
   if (m === 'resume') toggleMenu(false);
@@ -1311,11 +1432,10 @@ $('menu').addEventListener('click', (e) => {
     withStorage((storage) => storage.setItem(SENS_KEY, SENSITIVITY[mouseSensitivity][0]));
     updateCameraMenu();
   }
-  if (m === 'sound') { snd.setOn(!snd.on); toggleMenu(true); }
   if (m === 'restart') {
     if (confirm('처음부터 다시 시작할까요? 지금까지의 탐험 기록이 지워져요.')) { clearSave(); location.reload(); }
   }
-});
+}));
 function openHelp() {
   $('help').classList.remove('off');
   releaseCameraLock();
@@ -1336,15 +1456,15 @@ function closeHelp() {
   trigger.focus();
 }
 
-$('help').addEventListener('click', (e) => {
+$('help').addEventListener('click', withResumeCamera((e) => {
   if (e.target.dataset.m === 'closehelp' || e.target.id === 'help') closeHelp();
-});
+}));
 $('btnHelp2').onclick = openHelp;
 
 // ------------------------------------------------------------------ title / start
 function showName(cont) {
-  snd.init();
-  snd.music(1);
+  initSound();
+  playMusic(1);
   let saved;
   try {
     saved = JSON.parse(readStorage(NAME_KEY));
@@ -1365,7 +1485,7 @@ $('btnNew').onclick = () => {
   showName(false);
 };
 $('btnCont').onclick = () => showName(true);
-$('nameForm').querySelector('form').addEventListener('submit', (event) => {
+$('nameForm').querySelector('form').addEventListener('submit', withResumeCamera((event) => {
   event.preventDefault();
   const name = $('inName').value.trim();
   const num = $('inNum').value.trim();
@@ -1377,7 +1497,7 @@ $('nameForm').querySelector('form').addEventListener('submit', (event) => {
   const cont = $('nameForm').dataset.cont === '1';
   if (!cont && !isJump && openCloset(true)) return;
   startGame(cont);
-});
+}));
 
 function restoreSave() {
   const saved = readStorage(SAVE_KEY);
@@ -1395,13 +1515,13 @@ function startGame(cont) {
     $('btnNew').focus();
     return;
   }
-  snd.init();
+  initSound();
   $('title').classList.add('off');
   $('hud').classList.remove('off');
   if (isTouch) $('touch').classList.remove('off');
   state.started = true;
   if (cont) ex.start(readStorage(INTRO_SAVE_KEY) ? 0 : 1);
-  else if (isJump) { ex.jump(+params.get('jump')); snd.music(2); }
+  else if (isJump) { ex.jump(+params.get('jump')); playMusic(2); }
   else ex.start(0);
   if (params.has('bike')) ex.debug_bike?.();
   renderHud();
@@ -1417,7 +1537,10 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('pagehide', saveOnLeave);
 
 // ------------------------------------------------------------------ ending + card
-function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return `${m}분 ${s}초`; }
+function fmtTime(sec) {
+  const minutes = Math.floor(sec / 60);
+  return minutes ? `${minutes}분` : '1분 미만';
+}
 async function startEnding(fav, stamps) {
   state.ending = true;
   releaseCameraLock();
@@ -1430,7 +1553,7 @@ async function startEnding(fav, stamps) {
     cr.textContent = '';
     await drawCard(fav < 0 ? 4 : fav, stamps);
     $('endCard').classList.remove('off');
-    snd.sfx(42);
+    snd?.sfx(42);
   }, 3500);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1457,43 +1580,64 @@ async function drawCard(fav, stamps) {
   // mascot
   const im = await loadImg(`assets/art/${g.img}.webp`);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
-  ctx.fillStyle = '#fff'; rr(ctx, W / 2 - 230, 180, 460, 460, 60); ctx.fill(); ctx.restore();
-  if (im) { ctx.save(); rr(ctx, W / 2 - 214, 196, 428, 428, 48); ctx.clip(); ctx.drawImage(im, W / 2 - 214, 196, 428, 428); ctx.restore(); }
+  ctx.fillStyle = '#fff'; rr(ctx, W / 2 - 185, 166, 370, 370, 54); ctx.fill(); ctx.restore();
+  if (im) { ctx.save(); rr(ctx, W / 2 - 172, 179, 344, 344, 44); ctx.clip(); ctx.drawImage(im, W / 2 - 172, 179, 344, 344); ctx.restore(); }
   // title + name
   ctx.fillStyle = g.c; ctx.font = F(70);
-  ctx.lineWidth = 12; ctx.strokeStyle = '#fff'; ctx.strokeText(cd.title, W / 2, 712); ctx.fillText(cd.title, W / 2, 712);
+  ctx.lineWidth = 12; ctx.strokeStyle = '#fff'; ctx.strokeText(cd.title, W / 2, 596); ctx.fillText(cd.title, W / 2, 596);
   ctx.fillStyle = '#2b2a3d'; ctx.font = F(34);
   const who = `${state.num ? state.num + '번 ' : ''}${state.name || '탐험대원'} 탐험대원이 소개하는 기체`;
-  ctx.fillText(who, W / 2, 776);
+  ctx.fillText(who, W / 2, 648, W - 180);
   // speech bubble
-  ctx.fillStyle = '#fff'; rr(ctx, 90, 816, W - 180, 170, 36); ctx.fill();
-  ctx.strokeStyle = g.c; ctx.lineWidth = 6; rr(ctx, 90, 816, W - 180, 170, 36); ctx.stroke();
+  ctx.fillStyle = '#fff'; rr(ctx, 90, 684, W - 180, 134, 36); ctx.fill();
+  ctx.strokeStyle = g.c; ctx.lineWidth = 6; ctx.stroke();
   ctx.fillStyle = '#2b2a3d'; ctx.font = F(38);
-  cd.line.split('\n').forEach((l, i) => ctx.fillText(l, W / 2, 870 + i * 60));
+  cd.line.split('\n').forEach((l, i) => ctx.fillText(l, W / 2, 726 + i * 50, W - 240));
   // uses
   ctx.font = F(30); ctx.fillStyle = '#5a5470';
-  ctx.fillText('쓰임새: ' + g.uses.join(' · '), W / 2, 1036);
+  ctx.fillText('쓰임새: ' + g.uses.join(' · '), W / 2, 856, W - 180);
   // five gas badges
   const learned = [0, 1, 2, 3, 4].map((i) => STAMPS.filter(([gg], si) => gg === i && stamps & (1 << si)).length);
   const total = learned.reduce((a, b) => a + b, 0);
   GAS.forEach((d, i) => {
-    const x = W / 2 + (i - 2) * 170, y = 1132;
-    ctx.fillStyle = d.c; ctx.beginPath(); ctx.arc(x, y, 58, 0, Math.PI * 2); ctx.fill();
+    const x = W / 2 + (i - 2) * 170, y = 938;
+    ctx.fillStyle = d.c; ctx.beginPath(); ctx.arc(x, y, 51, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 6; ctx.stroke();
     ctx.fillStyle = '#fff'; ctx.font = F(36); ctx.fillText(d.sym, x, y - 6);
-    ctx.font = F(20); ctx.fillText(d.name, x, y + 30);
+    ctx.font = F(20); ctx.fillText(d.name, x, y + 25, 78);
   });
   // stats
-  const t = ex.stat(0);
-  const b = ex.stat(1) | 0;
   ctx.fillStyle = '#2b2a3d'; ctx.font = F(30);
-  ctx.fillText(`배운 쓰임새 ${total}/11  ·  기체 방울 ${b}/27  ·  탐험 시간 ${fmtTime(t)}`, W / 2, 1238);
+  ctx.fillText(`배운 쓰임새 ${total}/11  ·  기체 방울 ${ex.stat(1)}/27`, W / 2, 1021);
+
+  ctx.fillStyle = '#fff'; rr(ctx, 90, 1058, W - 180, 190, 36); ctx.fill();
+  ctx.save();
+  const savedAngle = closet.angle;
+  closet.angle = 0;
+  refreshClosetPreview();
+  drawClosetPreview(0);
+  closet.angle = savedAngle;
+  // Canvas pixels omit the closet's CSS brightness filter.
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage($('closetPreview'), 111, 1068, 142, 167);
+  ctx.restore();
+
+  const equipment = ['탱크', '노즐', '점화기', '방호복', '운동화', '바이크']
+    .map((name, i) => ({ name, level: ex.stat(26 + i) }))
+    .filter(({ level }) => level > 0)
+    .map(({ name, level }) => `${name} Lv${level}`);
+  ctx.textAlign = 'left'; ctx.fillStyle = '#2b2a3d'; ctx.font = F(29);
+  ctx.fillText(`플레이 시간 ${fmtTime(ex.stat(0))}  ·  모은 조개 동전 ${ex.stat(25).toLocaleString('ko-KR')}`, 280, 1103, W - 400);
+  ctx.font = F(28);
+  ctx.fillText(equipment.slice(0, 3).join(' · '), 280, 1156, W - 400);
+  ctx.fillText(equipment.slice(3).join(' · '), 280, 1204, W - 400);
+
   const dt = new Date();
-  ctx.font = F(24); ctx.fillStyle = '#8a8296';
+  ctx.textAlign = 'center'; ctx.font = F(24); ctx.fillStyle = '#8a8296';
   ctx.fillText(`${dt.getFullYear()}. ${dt.getMonth() + 1}. ${dt.getDate()}.  ·  4학년 2학기 과학 3. 여러 가지 기체  ·  기체섬 대모험`, W / 2, 1296);
 }
 $('btnSaveCard').onclick = () => {
-  snd.sfx(42);
+  snd?.sfx(42);
   $('cardCanvas').toBlob((blob) => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1602,6 +1746,11 @@ function loop(now) {
   sendAim();
   const bits = paused || state.dialogOpen ? 0 : keyBits();
   ex.frame(paused ? 0 : dt, bits, paused ? 0 : joy.x, paused ? 0 : joy.y, state.low.w, state.low.h);
+  // WASM reports whether dialogue or an item returned to play in this frame.
+  if (resumeCameraAfterDialogue) {
+    resumeCameraAfterDialogue = false;
+    if (navigator.userActivation?.isActive !== false) requestCameraLock('resume');
+  }
   render();
   if (state.started && !state.ending) updateBikeHud();
   if (state.closetOpen) drawClosetPreview(dt);
@@ -1610,5 +1759,5 @@ function loop(now) {
   if (fpsT > 2) { window.__fps = Math.round(fpsN / fpsT); fpsT = 0; fpsN = 0; }
   requestAnimationFrame(loop);
 }
-window.__game = { get ex() { return ex; }, state, snd, R };
+window.__game = { get ex() { return ex; }, state, get snd() { return snd; }, R };
 boot().catch((e) => { console.error(e); fatal('게임을 불러오지 못했어요.<br><small>' + e.message + '</small>'); });

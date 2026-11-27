@@ -186,46 +186,127 @@ const VOICES = [
   { f: 680, w: 'sine', v: 0.24 }, // kid3
 ];
 
-export class Sound {
-  constructor(withStorage) {
-    this.ctx = null;
-    this.withStorage = withStorage;
-    this.on = withStorage((storage) => storage.getItem('gasIsland_sound')) !== 'off';
-    this.cur = 0;
-    this.songs = buildSongs();
-    this.timer = null;
+const AUDIO_DIR = new URL('./assets/audio/', import.meta.url);
+const MUTE_RAMP = 0.06;
+
+function setGain(param, value, now) {
+  param.cancelScheduledValues(now);
+  if (value > 0) {
+    param.value = value;
+    return;
   }
-  init() {
+  param.setValueAtTime(param.value, now);
+  param.linearRampToValueAtTime(0, now + MUTE_RAMP);
+}
+
+// Join the tail and head in the decoded buffer so a looping source needs no
+// per-loop timer and no silent gap between repetitions.
+function smoothLoop(ctx, buffer) {
+  const overlap = Math.min(Math.round(buffer.sampleRate * 0.18), Math.floor(buffer.length / 3));
+  if (!overlap) return buffer;
+  const length = buffer.length - overlap;
+  const loop = ctx.createBuffer(buffer.numberOfChannels, length, buffer.sampleRate);
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const input = buffer.getChannelData(channel);
+    const output = loop.getChannelData(channel);
+    output.set(input.subarray(0, length));
+    for (let i = 0; i < overlap; i++) {
+      const mix = i / overlap;
+      output[i] = input[length + i] * (1 - mix) + input[i] * mix;
+    }
+  }
+  return loop;
+}
+
+export class Sound {
+  constructor({ music, effects }) {
+    this.ctx = null;
+    this.musicOn = music;
+    this.effectsOn = effects;
+    this.cur = 0;
+    this.songGeneration = 0;
+    this.timer = null;
+    this.sampleBuffers = new Map();
+    this.sampleOffsets = new Map();
+    this.songBuffers = new Map();
+  }
+  init(context) {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume();
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = (this.ctx = new AC());
+    if (!context && !AC) return;
+    const ctx = (this.ctx = context ?? new AC());
     this.master = ctx.createGain();
-    this.master.gain.value = this.on ? 0.9 : 0;
+    this.master.gain.value = 0.9;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -16;
     comp.ratio.value = 4;
     this.master.connect(comp).connect(ctx.destination);
-    this.mus = ctx.createGain();
-    this.mus.gain.value = 0.55;
-    this.mus.connect(this.master);
+    this.musicBus = ctx.createGain();
+    this.musicBus.gain.value = this.musicOn ? 1 : 0;
+    this.musicBus.connect(this.master);
     this.fx = ctx.createGain();
-    this.fx.gain.value = 0.85;
+    this.fx.gain.value = this.effectsOn ? 0.85 : 0;
     this.fx.connect(this.master);
     // shared noise buffer
     const len = ctx.sampleRate * 2;
     this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    this.manifest = fetch(new URL('manifest.json', AUDIO_DIR))
+      .then((response) => response.ok ? response.json() : null)
+      .catch(() => null);
+    this.preloadSamples();
     if (this.pending != null) this.music(this.pending);
   }
-  setOn(on) {
-    this.on = on;
-    this.withStorage((storage) => storage.setItem('gasIsland_sound', on ? 'on' : 'off'));
-    if (this.master) this.master.gain.setTargetAtTime(on ? 0.9 : 0, this.ctx.currentTime, 0.05);
+  setMusic(on) {
+    if (this.musicOn === on) return;
+    this.musicOn = on;
+    if (!this.ctx) return;
+    setGain(this.musicBus.gain, on ? 1 : 0, this.ctx.currentTime);
+    if (on) this.music(this.pending ?? 0);
+    else {
+      this.songGeneration++;
+      this.cur = 0;
+      this.stopTrack(MUTE_RAMP);
+    }
+  }
+  setEffects(on) {
+    if (this.effectsOn === on) return;
+    this.effectsOn = on;
+    if (this.ctx) setGain(this.fx.gain, on ? 0.85 : 0, this.ctx.currentTime);
+  }
+  async decode(file) {
+    if (typeof file !== 'string' || !/^[a-z0-9-]+\.mp3$/.test(file)) return null;
+    try {
+      const response = await fetch(new URL(file, AUDIO_DIR));
+      if (response.ok) return await this.ctx.decodeAudioData(await response.arrayBuffer());
+    } catch { /* the original audio remains available */ }
+    return null;
+  }
+  async preloadSamples() {
+    const manifest = await this.manifest;
+    const ids = Object.entries(manifest?.sfx ?? {});
+    // Small batches leave room on the connection for the map and first song.
+    for (let start = 0; start < ids.length; start += 4) {
+      await Promise.all(ids.slice(start, start + 4).map(async ([id, files]) => {
+        const buffers = await Promise.all([files].flat().map((file) => this.decode(file)));
+        const loaded = buffers.filter(Boolean);
+        if (loaded.length) this.sampleBuffers.set(Number(id), loaded);
+      }));
+    }
+  }
+  loadSong(id) {
+    if (!this.songBuffers.has(id)) {
+      const load = this.manifest.then(async (manifest) => {
+        const buffer = await this.decode(manifest?.music?.[id]);
+        return buffer && smoothLoop(this.ctx, buffer);
+      }).catch(() => null);
+      this.songBuffers.set(id, load);
+    }
+    return this.songBuffers.get(id);
   }
   // ---------- primitives ----------
   osc(type, f, t0, dur, vol, dest, opt = {}) {
@@ -328,27 +409,60 @@ export class Sound {
   // ---------- music ----------
   music(id) {
     this.pending = id;
-    if (!this.ctx) return;
-    if (this.cur === id && this.timer) return;
+    if (!this.ctx || !this.musicOn || this.cur === id) return;
     this.cur = id;
+    const generation = ++this.songGeneration;
+    this.stopTrack();
+    if (!id) return;
+    this.playProceduralMusic(id);
+    this.loadSong(id).then((buffer) => {
+      if (buffer && this.musicOn && generation === this.songGeneration) {
+        this.playRecordedMusic(buffer);
+      }
+    });
+  }
+  stopTrack(fade = 0.25) {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    // fade out old
     const old = this.mus;
+    const source = this.musicSource;
+    this.mus = null;
+    this.musicSource = null;
     if (old) {
-      old.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.25);
-      setTimeout(() => old.disconnect(), 1500);
+      const now = this.ctx.currentTime;
+      old.gain.cancelScheduledValues(now);
+      old.gain.setValueAtTime(old.gain.value, now);
+      old.gain.linearRampToValueAtTime(0, now + fade);
+      if (source) source.stop(now + fade);
+      setTimeout(() => old.disconnect(), fade * 1000 + 30);
     }
+  }
+  newTrack(level = 0.55) {
     this.mus = this.ctx.createGain();
-    this.mus.gain.value = 0.55;
-    this.mus.connect(this.master);
+    this.mus.gain.value = level;
+    this.mus.connect(this.musicBus);
+    return this.mus;
+  }
+  playRecordedMusic(buffer) {
+    this.stopTrack();
+    const track = this.newTrack(0);
+    track.gain.linearRampToValueAtTime(0.55, this.ctx.currentTime + 0.25);
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.connect(track);
+    source.start();
+    this.musicSource = source;
+  }
+  playProceduralMusic(id) {
+    this.songs ??= buildSongs();
     const song = this.songs[id];
     if (!song) return;
     const spb = 60 / song.bpm / 2; // 8th note
     const total = Math.max(...song.tracks.map((t) => t.steps));
     let step = 0;
     let next = this.ctx.currentTime + 0.12;
-    const dest = this.mus;
+    const dest = this.newTrack();
     const tick = () => {
       if (!this.ctx) return;
       while (next < this.ctx.currentTime + 0.25) {
@@ -369,12 +483,12 @@ export class Sound {
     this.timer = setInterval(tick, 50);
   }
   jingle(kind) {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.effectsOn) return;
     const t = this.ctx.currentTime + 0.02;
     if (kind === 'item') {
       // duck the music
-      this.mus.gain.setTargetAtTime(0.12, t, 0.05);
-      this.mus.gain.setTargetAtTime(0.55, t + 2.6, 0.4);
+      this.mus?.gain.setTargetAtTime(0.12, t, 0.05);
+      this.mus?.gain.setTargetAtTime(0.55, t + 2.6, 0.4);
       const seq = [72, 76, 79, 84, 88];
       seq.forEach((m, i) => this.inst('bell', m, t + i * 0.09, 0.3, 0.22));
       [72, 76, 79, 84].forEach((m) => this.inst('lead', m, t + 0.5, 1.4, 0.1));
@@ -389,7 +503,20 @@ export class Sound {
   }
   // ---------- sfx ----------
   sfx(id, vol = 1, pitch = 1) {
-    if (!this.ctx || !this.on) return;
+    if (!this.ctx || !this.effectsOn) return;
+    const samples = this.sampleBuffers.get(id);
+    if (samples) {
+      const index = this.sampleOffsets.get(id) ?? 0;
+      this.sampleOffsets.set(id, (index + 1) % samples.length);
+      const source = this.ctx.createBufferSource();
+      source.buffer = samples[index];
+      source.playbackRate.value = Math.max(0.1, pitch);
+      const gain = this.ctx.createGain();
+      gain.gain.value = vol;
+      source.connect(gain).connect(this.fx);
+      source.start();
+      return;
+    }
     const t = this.ctx.currentTime + 0.005;
     const v = vol;
     switch (id) {
@@ -439,7 +566,7 @@ export class Sound {
     }
   }
   voice(spk, ch) {
-    if (!this.ctx || !this.on) return;
+    if (!this.ctx || !this.effectsOn) return;
     const vc = VOICES[spk];
     if (!vc) return;
     const code = ch.charCodeAt(0);
