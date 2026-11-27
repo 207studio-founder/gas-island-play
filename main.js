@@ -489,7 +489,62 @@ function cycleGas() {
   }
 }
 
-const TOUCH_SELF_USE = [
+const TOUCH_CONTROL_WORDING = [
+  ['WASD로 움직이고 F로 말을 걸어. 마우스로 겨누고, 스페이스는 구르기, 쉬프트는 달리기! Q·E로 화면을 돌려 봐.', '왼쪽 동그라미로 움직이고 A 버튼을 눌러 말을 걸어. 구르기 버튼으로 위험을 피하고, 기체를 쓸 때는 화면을 보고 방향을 맞춰.'],
+  ["기체 도감은 Tab 키나 화면의 '도감' 버튼으로 볼 수 있대!", "기체 도감은 화면의 '도감' 버튼으로 볼 수 있대!"],
+  ["기체 도감(Tab)에서", "기체 도감('도감' 버튼)에서"],
+  ['기체 도감 (Tab)', '기체 도감'],
+  ['기체를 바꿀 땐 숫자 키 1~5! 꾹 누르는 Q·E로는 화면을 돌릴 수 있어.', "기체를 바꿀 땐 '기체 바꾸기' 버튼을 눌러!"],
+  ['WASD로 움직이고, 내려가고 싶으면 스페이스!', '왼쪽 동그라미로 움직이고, 내려가고 싶으면 구르기 버튼!'],
+  ['스페이스 / 터치로 계속', '터치로 계속'],
+  ['스페이스를 누르면', '구르기 버튼을 누르면'],
+  ['스페이스는 헬륨 글라이더', '구르기 버튼은 헬륨 글라이더'],
+  ['한 번 더 스페이스!', '한 번 더 구르기 버튼을 눌러요!'],
+  ['E는 질소 에어백', "'나에게' 버튼은 질소 에어백"],
+  ['R은 질소 에어백', "'나에게' 버튼은 질소 에어백"],
+  ['B로 타고 내려.', '바이크 버튼을 눌러 타고 내려.'],
+  ['B로 타고 달려서 점프대', '바이크 버튼을 눌러 타고 점프대를 향해 달리기'],
+  ['B로 바이크에 타.', '바이크 버튼을 눌러 타.'],
+  ['드론 조종 중 · 방향키로 날기 · F (터치 A)로 집기/내려놓기', '드론 조종 중 · 왼쪽 동그라미로 날기 · A 버튼으로 집기/내려놓기'],
+  ['방향키를 꾹 눌러 달려', '왼쪽 동그라미를 갈 방향으로 밀어 달려'],
+  ['F로 부품을 집어 봐. 터치 화면에서는 A야.', 'A 버튼으로 부품을 집어 봐.'],
+  ['F로 부품을 내려놔. 터치 화면에서는 A야.', 'A 버튼으로 부품을 내려놔.'],
+  ['방향키나 WASD로 조종해 부품 바로 위에서 F를 눌러. 터치 화면에서는 조이스틱으로 날고 A로 집어.', '왼쪽 동그라미로 날아가 부품 바로 위에서 A 버튼을 눌러 집어.'],
+  ['방향키나 WASD로 착륙장 바로 위까지 날아가 F를 눌러. 터치 화면에서는 조이스틱으로 날고 A로 내려놔.', '왼쪽 동그라미로 착륙장 바로 위까지 날아가 A 버튼을 눌러 내려놔.'],
+  ['F를 여러 번 눌러', 'A 버튼을 여러 번 눌러'],
+  ['F를 눌러', 'A 버튼을 눌러'],
+  ['F를 누르면', 'A 버튼을 누르면'],
+  ['F를 누르고', 'A 버튼을 누르고'],
+  ['F를 연타해서', 'A 버튼을 여러 번 눌러서'],
+  ['F를 연타해', 'A 버튼을 여러 번 눌러'],
+  ['F 연타로 흔들기', 'A 버튼을 여러 번 눌러 흔들기'],
+  ['알맞은 기체를 숫자 키(1~5)로 고르고', "'기체 바꾸기'로 알맞은 기체를 고르고"],
+  ['알맞은 기체를 숫자 키로 골라', "'기체 바꾸기'로 알맞은 기체를 골라"],
+  ['숫자 1~5로 기체를 바꾸고', "'기체 바꾸기' 버튼으로 기체를 바꾸고"],
+  ['마우스 오른쪽 버튼을 누르면', 'C 버튼을 누르면'],
+  ['왼쪽 클릭으로 이산화 탄소(2)를 뿌려', "'기체 바꾸기'로 이산화 탄소를 고르고 X 버튼으로 뿌려"],
+  ['마우스로 겨누고', '겨누고'],
+  ['(오른쪽 클릭)', '(C 버튼)'],
+  ['오른쪽 클릭해서', 'C 버튼을 눌러'],
+  ['오른쪽 클릭으로', 'C 버튼으로'],
+  ['(왼쪽 클릭)', '(X 버튼)'],
+  ['왼쪽 클릭으로', 'X 버튼으로'],
+  ['왼쪽 클릭!', 'X 버튼을 눌러!'],
+  ['왼쪽 클릭,', 'X 버튼,'],
+  ['왼쪽 버튼을', 'X 버튼을'],
+  ['왼쪽 버튼으로', 'X 버튼으로'],
+  ['산소(1)를 고르고', "'기체 바꾸기'로 산소를 고르고"],
+  ['산소(1)를 골라', "'기체 바꾸기'로 산소를 골라"],
+  ['산소(1)를 뿌린', "'기체 바꾸기'로 산소를 고르고 뿌린"],
+  ['이산화 탄소(2)를 고르고', "'기체 바꾸기'로 이산화 탄소를 고르고"],
+  ['이산화 탄소(2)를 뿌려', "'기체 바꾸기'로 이산화 탄소를 고르고 뿌려"],
+  ['질소(3)를 고르고', "'기체 바꾸기'로 질소를 고르고"],
+  ['질소(3)를 골라', "'기체 바꾸기'로 질소를 골라"],
+  ['수소(4)를 고르고', "'기체 바꾸기'로 수소를 고르고"],
+  ['수소(4)를 골라', "'기체 바꾸기'로 수소를 골라"],
+  ['수소(4)를 뿌리고', "'기체 바꾸기'로 수소를 고르고 뿌리고"],
+  ['헬륨(5)을 고르고', "'기체 바꾸기'로 헬륨을 고르고"],
+  ['헬륨(5)을 뿌려', "'기체 바꾸기'로 헬륨을 고르고 뿌려"],
   ['R로 산소 호흡', "'나에게' 버튼으로 산소 호흡"],
   ['R로 질소 에어백', "'나에게' 버튼으로 질소 에어백"],
   ['(R)', "('나에게' 버튼)"],
@@ -503,17 +558,20 @@ const TOUCH_SELF_USE = [
   ['다쳤을 때 R 꾹', "다쳤을 때 '나에게' 버튼 꾹"],
 ];
 
-function touchSelfUseText(text) {
+function touchControlText(text) {
   if (!isTouch) return text;
-  for (const [keyPhrase, buttonPhrase] of TOUCH_SELF_USE) {
+  for (const [keyPhrase, buttonPhrase] of TOUCH_CONTROL_WORDING) {
     text = text.replaceAll(keyPhrase, buttonPhrase);
   }
   return text;
 }
 
-for (const id of ['cueText', 'gasTip']) {
-  const text = $(id);
-  text.textContent = touchSelfUseText(text.textContent);
+if (isTouch) {
+  for (const text of document.querySelectorAll('#cueText, #gasTip, #droneHelp, .ig-hint')) {
+    text.textContent = touchControlText(text.textContent);
+  }
+  const dexButton = $('btnDex');
+  dexButton.title = touchControlText(dexButton.title);
 }
 
 // tap on dialog/item to advance
@@ -532,7 +590,7 @@ const Dialog = {
   full: '', shown: 0, spk: 0, typing: false, acc: 0, waiting: false,
   say(spk, text) {
     const s = SPK[spk] || SPK[13];
-    this.spk = spk; this.full = touchSelfUseText(text); this.shown = 0; this.typing = true; this.waiting = true;
+    this.spk = spk; this.full = touchControlText(text); this.shown = 0; this.typing = true; this.waiting = true;
     state.dialogOpen = true;
     releaseCameraLock();
     const d = $('dialog');
@@ -678,7 +736,7 @@ function onUi(k, a, b, s) {
       const el = $('objective');
       if (!s) { el.classList.add('hide'); break; }
       el.classList.remove('hide');
-      $('objText').textContent = touchSelfUseText(s);
+      $('objText').textContent = touchControlText(s);
       el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
       break;
     }
@@ -703,7 +761,7 @@ function onUi(k, a, b, s) {
     case 9: startEnding(a, b); break;
     case 10: {
       const el = $('toast');
-      el.textContent = touchSelfUseText(s);
+      el.textContent = touchControlText(s);
       el.classList.add('show');
       clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 1800);
       break;
@@ -738,7 +796,9 @@ function lowToCss(a, b) {
   return [r.left + (a + state.low.w / 2) / state.low.w * r.width, r.top + (b + state.low.h / 2) / state.low.h * r.height];
 }
 function popText(a, b, s) {
-  const [x, y] = lowToCss(a, b);
+  const r = canvas.getBoundingClientRect();
+  const x = r.left + a / state.low.w * r.width;
+  const y = r.top + b / state.low.h * r.height;
   if (x < -40 || y < -40 || x > innerWidth + 40 || y > innerHeight + 40) return;
   const el = document.createElement('div');
   el.className = 'pop ' + (POP_CLASS[s] || '');
