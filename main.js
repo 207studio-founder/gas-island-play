@@ -190,7 +190,7 @@ function keyBits() {
   latchBits = 0;
   return b;
 }
-const playing = () => state.started && !state.ending && !state.dexOpen && !state.mapOpen && !state.menuOpen && !state.itemOpen && !state.closetOpen && !state.shopOpen;
+const playing = () => state.started && !state.ending && !state.dexOpen && !state.mapOpen && !state.menuOpen && !state.itemOpen && !state.closetOpen && !state.shopOpen && !portraitBlocked();
 const thirdPerson = () => ex?.cam_mode?.() === 0;
 const cameraPlayable = () => playing() && !state.dialogOpen && $('help').classList.contains('off');
 const pointerLocked = () => document.pointerLockElement === canvas;
@@ -237,6 +237,7 @@ document.addEventListener('pointerlockchange', () => {
 });
 
 addEventListener('keydown', (e) => {
+  if (portraitBlocked()) return;
   if (e.code === 'Escape' && (pointerLocked() || performance.now() < escapeUnlockUntil)) return;
   if (state.shopOpen) { shopKeydown(e); return; }
   if (state.closetOpen) { closetKeydown(e); return; }
@@ -333,7 +334,13 @@ function sendAim() {
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 const hasMouse = matchMedia('(any-pointer: fine)');
 let touchCamera = isTouch && !hasMouse.matches;
-if (isTouch) document.body.classList.add('touch');
+if (isTouch) {
+  document.body.classList.add('touch');
+  $('sparkhint').querySelector('.spk').textContent = 'C';
+  const selfHelp = document.createElement('div');
+  selfHelp.innerHTML = '<kbd>나에게:</kbd><span>산소 숨쉬기 · 질소 방석 · 헬륨 풍선</span>';
+  $('touchHelp').append(selfHelp);
+}
 function setupTouch() {
   const stick = $('stick'), knob = $('knob');
   let sid = null, cx = 0, cy = 0;
@@ -366,12 +373,26 @@ function setupTouch() {
   btn($('tB'), K.gas, () => state.itemOpen);
   btn($('tSw'), 0, () => { cycleGas(); return true; });
   btn($('tC'), K.spark);
+  btn($('tE'), K.self);
   btn($('tBike'), K.bike);
   if ($('tD')) btn($('tD'), K.dodge);
   return reset;
 }
 const resetStick = setupTouch();
 setupTouchOrbit();
+
+const narrowPortrait = matchMedia('(orientation: portrait) and (max-width: 600px)');
+const portraitBlocked = () => isTouch && narrowPortrait.matches;
+narrowPortrait.addEventListener('change', () => {
+  if (!portraitBlocked()) return;
+  keys.clear();
+  touchBits = latchBits = 0;
+  resetStick();
+  releaseCameraLock();
+});
+document.addEventListener('contextmenu', (event) => {
+  if (isTouch && event.target.closest?.('button, .gslot, #stick')) event.preventDefault();
+});
 
 function setupTouchOrbit() {
   const fingers = new Map();
@@ -524,7 +545,8 @@ function renderHud() {
   });
   $('gasbar').innerHTML = g;
   const sg = GAS[state.sel];
-  $('gashint').innerHTML = state.gases ? `<span style="color:${sg.c};text-shadow:0 1px 2px #000">${sg.name}</span> · 1~5 바꾸기 · <b>왼쪽 클릭</b> 뿌리기 · <b>E</b> 나에게` : '';
+  const controls = isTouch ? '<b>X</b> 뿌리기 · 나에게 버튼' : '1~5 바꾸기 · <b>왼쪽 클릭</b> 뿌리기 · <b>E</b> 나에게';
+  $('gashint').innerHTML = state.gases ? `<span style="color:${sg.c};text-shadow:0 1px 2px #000">${sg.name}</span> · ${controls}` : '';
   $('bubN').textContent = state.bubbles;
 }
 $('gasbar').addEventListener('pointerdown', (e) => {
@@ -592,7 +614,9 @@ function onUi(k, a, b, s) {
     }
     case 9: startEnding(a, b); break;
     case 10: {
-      const el = $('toast'); el.textContent = s; el.classList.add('show');
+      const el = $('toast');
+      el.textContent = isTouch ? s.replace('E로 산소 호흡', "'나에게' 버튼으로 산소 호흡") : s;
+      el.classList.add('show');
       clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 1800);
       break;
     }
@@ -1568,6 +1592,10 @@ let fpsT = 0, fpsN = 0;
 function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  if (portraitBlocked()) {
+    requestAnimationFrame(loop);
+    return;
+  }
   resize();
   const paused = state.dexOpen || state.mapOpen || state.menuOpen || state.itemOpen || state.closetOpen || state.shopOpen;
   tuneQuality(dt);
