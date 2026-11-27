@@ -229,6 +229,74 @@ let lockRefused = false;
 let resumeCameraAfterDialogue = false;
 let releaseForModal = false;
 let escapeUnlockUntil = 0;
+let fullscreenExitUntil = 0;
+const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+let wasFullscreen = !!fullscreenElement();
+
+function setupFullscreen() {
+  const root = document.documentElement;
+  const standard = root.requestFullscreen && document.exitFullscreen && document.fullscreenEnabled !== false;
+  const webkit = root.webkitRequestFullscreen && document.webkitExitFullscreen && document.webkitFullscreenEnabled !== false;
+  const supported = !!(standard || webkit);
+  const buttons = [...document.querySelectorAll('[data-fullscreen]')];
+
+  function syncButtons() {
+    const active = !!fullscreenElement();
+    const label = active ? '전체 화면 끝내기' : '전체 화면';
+    for (const button of buttons) {
+      if (button.id === 'btnFullscreenHud') {
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.firstElementChild.textContent = active ? '×' : '⛶';
+      } else {
+        button.textContent = label;
+      }
+      button.classList.toggle('off', !supported);
+    }
+  }
+
+  async function changeFullscreen() {
+    const active = !!fullscreenElement();
+    if (active === wasFullscreen) return;
+    // Fullscreen and pointer-lock events can arrive on either side of Escape.
+    if (!active) fullscreenExitUntil = performance.now() + 250;
+    wasFullscreen = active;
+    lockRefused = false;
+    syncButtons();
+    queueViewportUpdate();
+    if (active) {
+      try { await window.screen.orientation?.lock?.('landscape'); } catch { /* optional on Android */ }
+    }
+  }
+
+  for (const event of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(event, changeFullscreen);
+  }
+  for (const button of buttons) {
+    button.addEventListener('click', async () => {
+      if (!supported) return;
+      try {
+        if (fullscreenElement()) {
+          if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+          else await document.webkitExitFullscreen();
+        } else if (standard) await root.requestFullscreen({ navigationUI: 'hide' });
+        else await root.webkitRequestFullscreen();
+      } catch { /* The browser can refuse fullscreen. */ }
+    });
+  }
+  syncButtons();
+
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+  const safariOnIPhone = /iPhone.*Version\/[\d.]+.*Safari\//.test(navigator.userAgent);
+  const tipKey = 'gasIsland_homeScreenTipDismissed';
+  if (!supported && safariOnIPhone && !standalone && !readStorage(tipKey)) {
+    $('homeScreenTip').classList.remove('off');
+    $('dismissHomeScreenTip').onclick = () => {
+      $('homeScreenTip').classList.add('off');
+      withStorage((storage) => storage.setItem(tipKey, '1'));
+    };
+  }
+}
 
 function releaseCameraLock() {
   if (!lockPending && !pointerLocked()) return;
@@ -286,7 +354,7 @@ document.addEventListener('pointerlockchange', () => {
   wasLocked = false;
   mouseBits = 0;
   latchBits &= ~(K.gas | K.spark);
-  const openMenu = !releaseForModal && cameraPlayable();
+  const openMenu = !releaseForModal && !wasFullscreen && performance.now() >= fullscreenExitUntil && cameraPlayable();
   releaseForModal = false;
   if (openMenu) {
     // Chromium can deliver the unlocking Esc on either side of this event.
@@ -297,7 +365,7 @@ document.addEventListener('pointerlockchange', () => {
 
 addEventListener('keydown', withResumeCamera((e) => {
   if (portraitBlocked()) return;
-  if (e.code === 'Escape' && (pointerLocked() || performance.now() < escapeUnlockUntil)) return;
+  if (e.code === 'Escape' && (pointerLocked() || wasFullscreen || performance.now() < Math.max(escapeUnlockUntil, fullscreenExitUntil))) return;
   if (state.shopOpen) { shopKeydown(e); return; }
   if (state.closetOpen) { closetKeydown(e); return; }
   if (!$('help').classList.contains('off')) {
@@ -394,28 +462,47 @@ if (isTouch) {
   $('touchHelp').append(selfHelp);
 }
 function setupTouch() {
-  const stick = $('stick'), knob = $('knob');
-  let sid = null, cx = 0, cy = 0;
-  const R0 = 60;
+  const stick = $('stick'), knob = $('knob'), touch = $('touch'), minimap = $('minimap');
+  const topHud = [...document.querySelectorAll('.hud-left, .hud-right, #objective')];
+  let sid = null, cx = 0, cy = 0, knobRadius = 0;
+  const inputRadius = 60;
   const move = (x, y) => {
-    let dx = x - cx, dy = y - cy;
-    const l = Math.hypot(dx, dy);
-    if (l > R0) { dx *= R0 / l; dy *= R0 / l; }
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
-    const nx = dx / R0, ny = dy / R0;
+    const dx = x - cx, dy = y - cy;
+    const radius = Math.max(inputRadius, Math.hypot(dx, dy));
+    const nx = dx / radius, ny = dy / radius;
+    knob.style.transform = `translate(${nx * knobRadius}px, ${ny * knobRadius}px)`;
     const m = Math.hypot(nx, ny);
     joy.x = m < 0.18 ? 0 : nx; joy.y = m < 0.18 ? 0 : ny;
   };
-  stick.addEventListener('pointerdown', (e) => {
+  const begin = (event, floating) => {
+    if (sid !== null) return false;
     initSound();
-    sid = e.pointerId; stick.setPointerCapture(sid);
-    const r = stick.getBoundingClientRect(); cx = r.left + r.width / 2; cy = r.top + r.height / 2;
-    move(e.clientX, e.clientY);
-  });
+    sid = event.pointerId;
+    stick.setPointerCapture(sid);
+    if (floating) {
+      const field = touch.getBoundingClientRect();
+      stick.style.setProperty('--stick-x', `${event.clientX - field.left}px`);
+      stick.style.setProperty('--stick-y', `${event.clientY - field.top}px`);
+      stick.classList.add('floating');
+    }
+    const r = stick.getBoundingClientRect();
+    cx = r.left + r.width / 2;
+    cy = r.top + r.height / 2;
+    knobRadius = (stick.clientWidth - knob.offsetWidth) / 2;
+    move(event.clientX, event.clientY);
+    return true;
+  };
+  stick.addEventListener('pointerdown', (event) => begin(event, false));
   stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) move(e.clientX, e.clientY); });
-  const reset = () => { sid = null; joy.x = joy.y = 0; knob.style.transform = ''; };
-  const end = (e) => { if (e.pointerId === sid) reset(); };
-  stick.addEventListener('pointerup', end); stick.addEventListener('pointercancel', end);
+  const reset = () => {
+    if (sid !== null && stick.hasPointerCapture(sid)) stick.releasePointerCapture(sid);
+    sid = null;
+    joy.x = joy.y = 0;
+    knob.style.transform = '';
+    stick.classList.remove('floating');
+  };
+  const end = (event) => { if (event.pointerId === sid) reset(); };
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(event, end);
   const btn = (el, bit, onDown) => {
     el.addEventListener('pointerdown', (e) => { e.preventDefault(); initSound(); el.setPointerCapture(e.pointerId); if (onDown && onDown()) return; touchBits |= bit; latchBits |= bit; });
     const up = () => { touchBits &= ~bit; };
@@ -428,9 +515,19 @@ function setupTouch() {
   btn($('tE'), K.self);
   btn($('tBike'), K.bike);
   if ($('tD')) btn($('tD'), K.dodge);
-  return reset;
+  const tryFloatingStick = (event) => {
+    if (!cameraPlayable() || touch.classList.contains('off')) return false;
+    const field = canvas.getBoundingClientRect();
+    if (event.clientX >= field.left + field.width * 0.4) return false;
+    if (topHud.some((el) => event.clientY < el.getBoundingClientRect().bottom)) return false;
+    // The minimap passes pointer events through to the canvas.
+    const map = minimap.getBoundingClientRect();
+    if (event.clientX >= map.left && event.clientX < map.right && event.clientY < map.bottom) return false;
+    return begin(event, true);
+  };
+  return { reset, tryFloatingStick };
 }
-const resetStick = setupTouch();
+const { reset: resetStick, tryFloatingStick } = setupTouch();
 setupTouchOrbit();
 
 const narrowPortrait = matchMedia('(orientation: portrait) and (max-width: 600px)');
@@ -442,9 +539,13 @@ narrowPortrait.addEventListener('change', () => {
   resetStick();
   releaseCameraLock();
 });
-document.addEventListener('contextmenu', (event) => {
-  if (isTouch && event.target.closest?.('button, .gslot, #stick')) event.preventDefault();
-});
+if (isTouch) {
+  for (const event of ['contextmenu', 'gesturestart', 'gesturechange']) {
+    document.addEventListener(event, (e) => {
+      if (event !== 'contextmenu' || !e.target.closest?.('#inName')) e.preventDefault();
+    }, { passive: false });
+  }
+}
 
 function setupTouchOrbit() {
   const fingers = new Map();
@@ -457,7 +558,9 @@ function setupTouchOrbit() {
     if (e.pointerType === 'touch') touchCamera = true;
   }, true);
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'touch' || !canOrbit() || fingers.size >= 2) return;
+    if (e.pointerType !== 'touch') return;
+    if (!fingers.size && tryFloatingStick(e)) return;
+    if (!canOrbit() || fingers.size >= 2) return;
     canvas.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   });
@@ -717,6 +820,7 @@ function updateBalance(coins, iron) {
   }
 }
 
+const ACTION_PROMPTS = ['', '말하기', '살펴보기', '기체 뿌리기', '수소 충전'];
 let bannerT = null, toastT = null, stampT = null;
 function onUi(k, a, b, s) {
   switch (k) {
@@ -752,10 +856,15 @@ function onUi(k, a, b, s) {
     case 7: persistSave(s); break;
     case 8: {
       const el = $('prompt');
-      const txt = a === 1 ? '<kbd>F</kbd>말하기' : a === 2 ? '<kbd>F</kbd>살펴보기' : a === 3 ? '<kbd>왼쪽 클릭</kbd>기체 뿌리기' : a === 4 ? '<kbd>F</kbd>수소 충전' : '';
-      if (isTouch) el.innerHTML = txt.replace('<kbd>F</kbd>', '<kbd>A</kbd>').replace('왼쪽 클릭', 'X');
-      else el.innerHTML = txt;
-      el.classList.toggle('show', a > 0);
+      const action = ACTION_PROMPTS[a] || '';
+      const gasAction = a === 3;
+      const key = gasAction ? (isTouch ? 'X' : '왼쪽 클릭') : (isTouch ? 'A' : 'F');
+      el.innerHTML = action ? `<kbd>${key}</kbd>${action}` : '';
+      el.classList.toggle('show', !!action);
+      el.classList.toggle('touch-action-prompt', isTouch && !gasAction);
+      const aAction = !!action && !gasAction;
+      $('tALabel').textContent = aAction ? action : 'A';
+      $('tAKey').classList.toggle('off', !aAction);
       break;
     }
     case 9: startEnding(a, b); break;
@@ -1711,9 +1820,29 @@ $('btnAgain').onclick = () => { location.href = location.pathname; };
 let last = performance.now();
 // render scale adapts to the device so the game stays smooth (high resolution when possible)
 const Q = { rs: params.has('rs') ? +params.get('rs') : 1, ema: 16, t: 0, maxH: params.has('maxh') ? +params.get('maxh') : 900 };
+let viewportUpdatePending = false;
+function updateViewport() {
+  const width = Math.floor(window.visualViewport?.width ?? innerWidth);
+  const height = Math.floor(window.visualViewport?.height ?? innerHeight);
+  document.documentElement.style.setProperty('--view-width', `${width}px`);
+  document.documentElement.style.setProperty('--view-height', `${height}px`);
+  document.documentElement.style.setProperty('--view-bottom', `${Math.max(0, innerHeight - height)}px`);
+  document.body.classList.toggle('compact-touch', isTouch && width > height && height <= 500);
+  resetStick();
+}
+function queueViewportUpdate() {
+  viewportUpdatePending = true;
+  // The running game applies this at the start of its next frame.
+  if (!ex) requestAnimationFrame(applyViewportUpdate);
+}
+function applyViewportUpdate() {
+  if (!viewportUpdatePending) return;
+  viewportUpdatePending = false;
+  updateViewport();
+}
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const cw = Math.max(320, Math.floor(innerWidth * dpr)), ch = Math.max(240, Math.floor(innerHeight * dpr));
+  const cw = Math.floor(canvas.clientWidth * dpr), ch = Math.floor(canvas.clientHeight * dpr);
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
   const rs = Math.min(Q.rs, Q.maxH / ch);
   const lw = Math.max(320, Math.round(cw * rs)), lh = Math.max(180, Math.round(ch * rs));
@@ -1796,6 +1925,7 @@ let fpsT = 0, fpsN = 0;
 function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  applyViewportUpdate();
   if (portraitBlocked()) {
     requestAnimationFrame(loop);
     return;
@@ -1819,5 +1949,9 @@ function loop(now) {
   if (fpsT > 2) { window.__fps = Math.round(fpsN / fpsT); fpsT = 0; fpsN = 0; }
   requestAnimationFrame(loop);
 }
+for (const event of ['resize', 'orientationchange']) addEventListener(event, queueViewportUpdate);
+window.visualViewport?.addEventListener('resize', queueViewportUpdate);
+updateViewport();
+setupFullscreen();
 window.__game = { get ex() { return ex; }, state, get snd() { return snd; }, R };
 boot().catch((e) => { console.error(e); fatal('게임을 불러오지 못했어요.<br><small>' + e.message + '</small>'); });
