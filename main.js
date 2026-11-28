@@ -1,4 +1,4 @@
-import { CAMERA_UNIFORMS, Renderer } from './gl.js?v=cca8c79';
+import { CAMERA_UNIFORMS, Renderer } from './gl.js?v=5922964';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -119,8 +119,8 @@ const SPK = [
   { n: '옷가게 주인 실비', img: null, c: '#97517d', i: '실' },
 ];
 // preload portraits
-SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp?v=cca8c79`; } });
-GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp?v=cca8c79`; });
+SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp?v=5922964`; } });
+GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp?v=5922964`; });
 
 // ------------------------------------------------------------------ engine
 const canvas = $('gl');
@@ -147,7 +147,7 @@ function playMusic(id) {
   snd?.music(id);
 }
 function loadSound() {
-  import('./audio.js?v=cca8c79').then(({ Sound }) => {
+  import('./audio.js?v=5922964').then(({ Sound }) => {
     snd = new Sound(soundPreferences);
     if (pendingSong != null) snd.music(pendingSong);
     if (earlySoundContext) {
@@ -174,7 +174,7 @@ const imports = {
 };
 
 async function boot() {
-  const res = await fetch('game.wasm?v=cca8c79');
+  const res = await fetch('game.wasm?v=5922964');
   const buf = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(buf, imports);
   ex = instance.exports;
@@ -474,15 +474,19 @@ function setupTouch() {
     const m = Math.hypot(nx, ny);
     joy.x = m < 0.18 ? 0 : nx; joy.y = m < 0.18 ? 0 : ny;
   };
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
   const begin = (event, floating) => {
     if (sid !== null) return false;
+    const field = touch.getBoundingClientRect();
+    // A touch with no usable position or a hidden control layer must not leave the stick at the corner.
+    if (floating && !(Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && field.width > 0 && field.height > 0)) return false;
     initSound();
     sid = event.pointerId;
-    stick.setPointerCapture(sid);
     if (floating) {
-      const field = touch.getBoundingClientRect();
-      stick.style.setProperty('--stick-x', `${event.clientX - field.left}px`);
-      stick.style.setProperty('--stick-y', `${event.clientY - field.top}px`);
+      // Plain left/top, kept fully on screen; the stylesheet never has to resolve a variable for the position.
+      const half = stick.offsetWidth / 2 + 4;
+      stick.style.left = `${clamp(event.clientX - field.left, half, field.width - half)}px`;
+      stick.style.top = `${clamp(event.clientY - field.top, half, field.height - half)}px`;
       stick.classList.add('floating');
     }
     const r = stick.getBoundingClientRect();
@@ -493,16 +497,25 @@ function setupTouch() {
     return true;
   };
   stick.addEventListener('pointerdown', (event) => begin(event, false));
-  stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) move(e.clientX, e.clientY); });
   const reset = () => {
-    if (sid !== null && stick.hasPointerCapture(sid)) stick.releasePointerCapture(sid);
     sid = null;
     joy.x = joy.y = 0;
     knob.style.transform = '';
     stick.classList.remove('floating');
+    stick.style.removeProperty('left');
+    stick.style.removeProperty('top');
   };
-  const end = (event) => { if (event.pointerId === sid) reset(); };
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(event, end);
+  // The finger is followed on the window, not on the stick: a floating stick ignores pointer events, and a
+  // lifted finger whose pointerup went to another element used to leave the stick pinned where it began.
+  const track = (type, fn) => window.addEventListener(type, (e) => { if (sid !== null && e.pointerId === sid) fn(e); }, true);
+  track('pointermove', (e) => move(e.clientX, e.clientY));
+  track('pointerup', reset);
+  track('pointercancel', reset);
+  const noTouches = (e) => { if (sid !== null && e.touches.length === 0) reset(); };
+  document.addEventListener('touchend', noTouches, true);
+  document.addEventListener('touchcancel', noTouches, true);
+  window.addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
   const btn = (el, bit, onDown) => {
     el.addEventListener('pointerdown', (e) => { e.preventDefault(); initSound(); el.setPointerCapture(e.pointerId); if (onDown && onDown()) return; touchBits |= bit; latchBits |= bit; });
     const up = () => { touchBits &= ~bit; };
@@ -529,6 +542,42 @@ function setupTouch() {
 }
 const { reset: resetStick, tryFloatingStick } = setupTouch();
 setupTouchOrbit();
+
+// A phone's soft keyboard leaves one short band of a landscape screen. While a text field has focus the
+// registration card shows number, name and start in one row (CSS `body.typing`), and the page is put back
+// at the top when the keyboard goes away so no screen stays pushed up.
+const textField = (el) => el instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(el.type);
+const updateTyping = () => document.body.classList.toggle('typing', isTouch && textField(document.activeElement));
+document.addEventListener('focusin', updateTyping);
+document.addEventListener('focusout', () => setTimeout(() => {
+  updateTyping();
+  if (!document.body.classList.contains('typing')) scrollTo(0, 0);
+}, 60));
+
+// iOS reports the band above the keyboard's form bar (^ v ✓) as `visualViewport.height`: about 50 px in a
+// landscape Safari with one tab, about 4 px with two or more tabs (tab bar). The one-row card needs
+// TYPING_BAND_MIN px; below that no layout can show it, so the field is typed in the system's own prompt.
+const TYPING_BAND_MIN = 44;
+const FIELD_PROMPT = { inNum: '번호를 적고 ↵ 를 눌러요 (숫자)', inName: '이름을 적고 ↵ 를 눌러요' };
+let typingRoomTimer = 0;
+function typedInPrompt(el, answer) {
+  const text = el.id === 'inNum' ? answer.replace(/\D/g, '') : answer.trim();
+  return el.maxLength > 0 ? text.slice(0, el.maxLength) : text;
+}
+function checkTypingRoom() {
+  clearTimeout(typingRoomTimer);
+  // Wait until the keyboard has finished opening; the band shrinks in steps while it slides up.
+  typingRoomTimer = setTimeout(() => {
+    const el = document.activeElement;
+    const vv = window.visualViewport;
+    if (!isTouch || !vv || !textField(el) || !FIELD_PROMPT[el.id] || vv.height >= TYPING_BAND_MIN) return;
+    el.blur();
+    const answer = prompt(FIELD_PROMPT[el.id], el.value);
+    if (answer !== null) el.value = typedInPrompt(el, answer);
+  }, 450);
+}
+document.addEventListener('focusin', checkTypingRoom);
+window.visualViewport?.addEventListener('resize', checkTypingRoom);
 
 const narrowPortrait = matchMedia('(orientation: portrait) and (max-width: 600px)');
 const portraitBlocked = () => isTouch && narrowPortrait.matches;
@@ -703,7 +752,7 @@ const Dialog = {
     $('dlgName').style.background = s.c;
     const pt = $('dlgPortrait');
     pt.classList.toggle('sign', !!s.sign);
-    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp?v=cca8c79`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
+    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp?v=5922964`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
     else { $('dlgImg').style.display = 'none'; $('dlgInitial').textContent = s.i || ''; pt.style.background = s.sign ? '#e8d2a6' : s.c; }
     if (s.sign) { $('dlgInitial').innerHTML = '<svg width="70" height="70" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="7" fill="#c9965a" stroke="#7a5230"/><rect x="7" y="10" width="2" height="5" fill="#7a5230"/><rect x="4" y="5" width="8" height="1" fill="#7a5230"/><rect x="4" y="7" width="6" height="1" fill="#7a5230"/></svg>'; }
     $('dlgText').textContent = '';
@@ -754,7 +803,7 @@ const ItemGet = {
     state.itemOpen = true;
     releaseCameraLock();
     Dialog.close();
-    $('igImg').src = `assets/art/${d.img}.webp?v=cca8c79`;
+    $('igImg').src = `assets/art/${d.img}.webp?v=5922964`;
     document.querySelector('.ig-top').textContent = g >= 5 ? '새 도구를 얻었다!' : '기체 캡슐을 얻었다!';
     $('igName').textContent = d.name;
     $('igSym').textContent = d.sym;
@@ -849,7 +898,7 @@ function onUi(k, a, b, s) {
       state.stamps |= 1 << a;
       const [g, u] = STAMPS[a];
       const el = $('stamp');
-      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp?v=cca8c79" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
+      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp?v=5922964" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
       el.classList.add('show');
       clearTimeout(stampT); stampT = setTimeout(() => el.classList.remove('show'), 3600);
       break;
@@ -957,7 +1006,7 @@ function buildDex() {
       if (ok) n++;
       return `<li class="${ok ? 'ok' : 'no'}">${ok ? u : '???'}</li>`;
     }).join('');
-    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp?v=cca8c79" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
+    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp?v=5922964" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
   }).join('');
   $('dexCards').innerHTML = html;
   $('dexCount').textContent = `쓰임새 ${n} / 11`;
@@ -1645,7 +1694,9 @@ function showName(cont) {
   $('nameForm').classList.remove('off');
   $('nameForm').dataset.cont = cont ? '1' : '';
   $('title').inert = true;
-  $('inName').focus();
+  // On a phone the keyboard would cover the form the moment it opens; the player taps a field to type.
+  if (isTouch) $('btnGo').focus({ preventScroll: true });
+  else $('inName').focus();
 }
 $('btnNew').onclick = () => {
   if (!ex) return;
@@ -1659,6 +1710,8 @@ $('nameForm').querySelector('form').addEventListener('submit', withResumeCamera(
   const name = $('inName').value.trim();
   const num = $('inNum').value.trim();
   if (!name) { $('inName').focus(); $('inName').placeholder = '이름을 꼭 적어 주세요!'; return; }
+  // Close the keyboard first so the closet and the game open on the full screen.
+  $('inName').blur(); $('inNum').blur();
   withStorage((storage) => storage.setItem(NAME_KEY, JSON.stringify({ name, num })));
   state.name = name; state.num = num;
   $('nameForm').classList.add('off');
@@ -1748,7 +1801,7 @@ async function drawCard(fav, stamps) {
   ctx.fillStyle = '#fff'; ctx.font = F(46); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('기체섬 탐험 인증서', W / 2, 97);
   // mascot
-  const im = await loadImg(`assets/art/${g.img}.webp?v=cca8c79`);
+  const im = await loadImg(`assets/art/${g.img}.webp?v=5922964`);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
   ctx.fillStyle = '#fff'; rr(ctx, W / 2 - 185, 166, 370, 370, 54); ctx.fill(); ctx.restore();
   if (im) { ctx.save(); rr(ctx, W / 2 - 172, 179, 344, 344, 44); ctx.clip(); ctx.drawImage(im, W / 2 - 172, 179, 344, 344); ctx.restore(); }
@@ -1822,14 +1875,25 @@ let last = performance.now();
 // render scale adapts to the device so the game stays smooth (high resolution when possible)
 const Q = { rs: params.has('rs') ? +params.get('rs') : 1, ema: 16, t: 0, maxH: params.has('maxh') ? +params.get('maxh') : 900 };
 let viewportUpdatePending = false;
+let viewportSize = '';
 function updateViewport() {
-  const width = Math.floor(window.visualViewport?.width ?? innerWidth);
-  const height = Math.floor(window.visualViewport?.height ?? innerHeight);
-  document.documentElement.style.setProperty('--view-width', `${width}px`);
-  document.documentElement.style.setProperty('--view-height', `${height}px`);
-  document.documentElement.style.setProperty('--view-bottom', `${Math.max(0, innerHeight - height)}px`);
+  const vv = window.visualViewport;
+  const width = Math.floor(vv?.width ?? innerWidth);
+  const height = Math.floor(vv?.height ?? innerHeight);
+  const root = document.documentElement.style;
+  root.setProperty('--view-width', `${width}px`);
+  root.setProperty('--view-height', `${height}px`);
+  root.setProperty('--view-bottom', `${Math.max(0, innerHeight - height)}px`);
+  // With a phone's soft keyboard open, iOS pans the visible band away from the top of the fixed layer
+  // (offsetTop was 180 px in landscape), so the screens follow the visible band instead of sitting above it.
+  root.setProperty('--view-left', `${Math.max(0, Math.round(vv?.offsetLeft ?? 0))}px`);
+  root.setProperty('--view-top', `${Math.max(0, Math.round(vv?.offsetTop ?? 0))}px`);
   document.body.classList.toggle('compact-touch', isTouch && width > height && height <= 500);
-  resetStick();
+  // Panning alone must not drop a held stick; a size change (rotation, keyboard) does.
+  if (viewportSize !== `${width}x${height}`) {
+    viewportSize = `${width}x${height}`;
+    resetStick();
+  }
 }
 function queueViewportUpdate() {
   viewportUpdatePending = true;
@@ -1952,6 +2016,7 @@ function loop(now) {
 }
 for (const event of ['resize', 'orientationchange']) addEventListener(event, queueViewportUpdate);
 window.visualViewport?.addEventListener('resize', queueViewportUpdate);
+window.visualViewport?.addEventListener('scroll', queueViewportUpdate);
 updateViewport();
 setupFullscreen();
 window.__game = { get ex() { return ex; }, state, get snd() { return snd; }, R };

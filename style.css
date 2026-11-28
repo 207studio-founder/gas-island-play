@@ -261,7 +261,8 @@ button.small { background: rgba(255,255,255,.85); border: none; border-radius: 1
 /* ---------------- touch ---------------- */
 #touch { position: fixed; inset: 0; pointer-events: none; z-index: 11; }
 #stick { position: relative; width: clamp(114px, 28dvh, 150px); aspect-ratio: 1; border-radius: 50%; background: rgba(255,255,255,.18); border: 3px solid rgba(255,255,255,.45); pointer-events: auto; touch-action: none; grid-area: 1 / 1 / 3 / 2; align-self: end; }
-#stick.floating { position: absolute; grid-area: auto; pointer-events: none; left: var(--stick-x); top: var(--stick-y); transform: translate(-50%, -50%); }
+/* main.js sets the real left/top under the thumb; the fallback keeps a stick that lost them near the home corner, never at 0,0. */
+#stick.floating { position: absolute; grid-area: auto; pointer-events: none; left: 14%; top: 66%; transform: translate(-50%, -50%); }
 #knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: rgba(255,255,255,.85); box-shadow: 0 4px 0 rgba(0,0,0,.25); }
 .tbtn { width: 100%; height: 100%; border-radius: 50%; border: none; font-size: clamp(20px, 5dvh, 30px); color: #fff; pointer-events: auto; touch-action: none; box-shadow: 0 6px 0 rgba(0,0,0,.3); display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
 .tbtn small { font-size: 13px; margin-top: 3px; }
@@ -508,6 +509,8 @@ body:has(#droneHelp.show) #goalMarker.edge span {
 /* Touch controls stay in the lower corners. HUD actions stay above the map. */
 html, body { touch-action: manipulation; }
 :is(#hud, #touch, #title, #pops, #itemget, #dex, #mapScreen, #shop, #closet, #menu, #help, #nameForm, #ending) {
+  top: var(--view-top, 0px);
+  left: var(--view-left, 0px);
   right: auto;
   bottom: auto;
   width: var(--view-width);
@@ -613,6 +616,27 @@ body.touch #dex .dex-head, body.touch .dex-foot { flex-shrink: 0; }
 body.touch #fullMap { width: min(100%, 960px, calc((var(--view-height) - var(--safe-top) - var(--safe-bottom) - 60px) * var(--map-ratio, 1))); }
 body.touch #nameForm input { min-width: 0; }
 body.touch #inName { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+/* Soft keyboard up (main.js sets body.typing): the visible band is a strip, so the card becomes one row. */
+body.touch.typing #nameForm { padding-block: 0; }
+body.touch.typing #nameForm .menu-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: min(100%, 720px);
+  max-height: none;
+  overflow: visible;
+  padding: 1px 8px;
+  border-width: 2px;
+  border-radius: 16px;
+}
+body.touch.typing #nameForm :is(h2, .tip) { display: none; }
+body.touch.typing #nameForm label { min-width: 0; gap: 6px; font-size: 16px; }
+body.touch.typing #nameForm label:has(#inNum) { flex: 0 0 30%; }
+body.touch.typing #nameForm label:has(#inName) { flex: 1 1 0; }
+/* The card is 40 px tall (34 + 1 + 1 padding + 2 + 2 border), under main.js TYPING_BAND_MIN (44) so it fits the band above the keyboard's form bar. */
+body.touch.typing #nameForm :is(input, button.big) { height: 34px; min-height: 34px; }
+body.touch.typing #nameForm input { padding: 2px 8px; border-width: 2px; font-size: 18px; }
+body.touch.typing #nameForm button.big { flex: none; padding: 2px 14px; border-radius: 12px; font-size: 18px; box-shadow: 0 3px 0 #c9852b; }
 body.touch .ig-card { max-height: calc(var(--view-height) - var(--safe-top) - var(--safe-bottom) - 20px); }
 
 @media (max-width: 950px) {
@@ -740,6 +764,12 @@ body.compact-touch .menu-card { padding-block: 12px; }
 body.compact-touch .ig-card { padding-block: 12px; }
 .compact-touch #igProp { font-size: 18px; }
 .compact-touch #dexCards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* The closet opens right after the keyboard closes: keep three or four rows in sight on a short landscape phone. */
+body.compact-touch .closet-card { padding: 8px 14px; }
+body.compact-touch .closet-card h2 { margin: 0 0 4px; font-size: 20px; }
+body.compact-touch .closet-body { gap: 10px; }
+body.compact-touch .closet-row { min-height: 46px; padding-block: 1px; }
+body.compact-touch .closet-actions { margin-top: 6px; }
 
 #rotatePrompt { display: none; }
 @media (orientation: portrait) and (max-width: 600px) {
