@@ -255,7 +255,7 @@ export class Sound {
     this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-    this.manifest = fetch(new URL('manifest.json?v=5922964', AUDIO_DIR))
+    this.manifest = fetch(new URL('manifest.json?v=d160a43', AUDIO_DIR))
       .then((response) => response.ok ? response.json() : null)
       .catch(() => null);
     this.preloadSamples();
@@ -281,7 +281,7 @@ export class Sound {
   async decode(file) {
     if (typeof file !== 'string' || !/^[a-z0-9-]+\.mp3$/.test(file)) return null;
     try {
-      const response = await fetch(new URL(file + '?v=5922964', AUDIO_DIR));
+      const response = await fetch(new URL(file + '?v=d160a43', AUDIO_DIR));
       if (response.ok) return await this.ctx.decodeAudioData(await response.arrayBuffer());
     } catch { /* the original audio remains available */ }
     return null;

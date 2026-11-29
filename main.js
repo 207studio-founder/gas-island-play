@@ -1,19 +1,24 @@
-import { CAMERA_UNIFORMS, Renderer } from './gl.js?v=5922964';
+import { CAMERA_UNIFORMS, Renderer } from './gl.js?v=d160a43';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const isJump = params.has('jump');
+const isAuto = params.get('auto') === '1';
+const teacherSlot = isJump || isAuto;
 const STUDENT_SAVE_KEY = 'gasIsland_v1';
 const TEACHER_SAVE_KEY = 'gasIsland_v1_jump';
+const STUDENT_NAME_KEY = 'gasIsland_name';
+const TEACHER_NAME_KEY = 'gasIsland_name_jump';
 const PENDING_INTRO_KEY = 'gasIsland_pendingIntro';
-const SAVE_KEY = isJump ? TEACHER_SAVE_KEY : STUDENT_SAVE_KEY;
-const INTRO_SAVE_KEY = isJump ? PENDING_INTRO_KEY + '_jump' : PENDING_INTRO_KEY;
-const NAME_KEY = isJump ? 'gasIsland_name_jump' : 'gasIsland_name';
+const SAVE_KEY = teacherSlot ? TEACHER_SAVE_KEY : STUDENT_SAVE_KEY;
+const INTRO_SAVE_KEY = teacherSlot ? PENDING_INTRO_KEY + '_jump' : PENDING_INTRO_KEY;
+const NAME_KEY = teacherSlot ? TEACHER_NAME_KEY : STUDENT_NAME_KEY;
 const STORAGE_NOTICE = '이 창에서는 저장이 되지 않아요. 이어하기를 하려면 개인 정보 보호(시크릿) 창이 아닌 일반 창에서 열어 주세요.';
 const BAD_SAVE_NOTICE = '저장된 기록을 불러오지 못했어요. 새로 시작해 주세요.';
 let storageAvailable = false;
 let saveWarningShown = false;
 let savingPreIntro = false;
+let restarting = false;
 
 function withStorage(operation, fallback) {
   try {
@@ -39,7 +44,7 @@ function probeStorage() {
 
 function clearSave(all = false) {
   const keys = all
-    ? [STUDENT_SAVE_KEY, TEACHER_SAVE_KEY, PENDING_INTRO_KEY, PENDING_INTRO_KEY + '_jump']
+    ? [STUDENT_SAVE_KEY, TEACHER_SAVE_KEY, PENDING_INTRO_KEY, PENDING_INTRO_KEY + '_jump', STUDENT_NAME_KEY, TEACHER_NAME_KEY]
     : [SAVE_KEY, INTRO_SAVE_KEY];
   for (const key of keys) withStorage((storage) => storage.removeItem(key));
   $('btnCont').classList.add('off');
@@ -51,7 +56,7 @@ function titleNotice(message) {
 }
 
 function persistSave(value) {
-  if (!storageAvailable) return;
+  if (!storageAvailable || restarting) return;
   const saved = withStorage((storage) => {
     storage.setItem(SAVE_KEY, value);
     if (savingPreIntro) storage.setItem(INTRO_SAVE_KEY, '1');
@@ -119,8 +124,8 @@ const SPK = [
   { n: '옷가게 주인 실비', img: null, c: '#97517d', i: '실' },
 ];
 // preload portraits
-SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp?v=5922964`; } });
-GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp?v=5922964`; });
+SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp?v=d160a43`; } });
+GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp?v=d160a43`; });
 
 // ------------------------------------------------------------------ engine
 const canvas = $('gl');
@@ -147,7 +152,7 @@ function playMusic(id) {
   snd?.music(id);
 }
 function loadSound() {
-  import('./audio.js?v=5922964').then(({ Sound }) => {
+  import('./audio.js?v=d160a43').then(({ Sound }) => {
     snd = new Sound(soundPreferences);
     if (pendingSong != null) snd.music(pendingSong);
     if (earlySoundContext) {
@@ -174,7 +179,7 @@ const imports = {
 };
 
 async function boot() {
-  const res = await fetch('game.wasm?v=5922964');
+  const res = await fetch('game.wasm?v=d160a43');
   const buf = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(buf, imports);
   ex = instance.exports;
@@ -187,18 +192,25 @@ async function boot() {
   $('loading').textContent = '';
   document.querySelector('[data-m="closet"]').classList.toggle('off', !ex.look_count);
   storageAvailable = probeStorage();
-  if (params.has('reset')) clearSave(true);
+  if (params.has('reset')) {
+    clearSave(true);
+    const url = new URL(location.href);
+    url.searchParams.delete('reset');
+    history.replaceState(history.state, '', url);
+  }
   $('btnCont').classList.toggle('off', !storageAvailable || !readStorage(SAVE_KEY));
   if (!storageAvailable) titleNotice(STORAGE_NOTICE);
   requestAnimationFrame(loop);
   loadSound();
   // Teacher/testing fast path, after the engine has finished booting.
-  if (params.get('auto') === '1') setTimeout(() => { state.name = '선생님'; startGame(false); }, 600);
+  if (isAuto) setTimeout(() => { state.name = '선생님'; startGame(false); }, 600);
 }
 
 // ------------------------------------------------------------------ input
 const keys = new Set();
 const K = { up: 1, down: 2, left: 4, right: 8, a: 16, dodge: 32, sprint: 64, rotl: 256, rotr: 512, spark: 32768, gas: 65536, self: 131072, bike: 262144, hint: 1 << 20 };
+const MOVEMENT = K.up | K.down | K.left | K.right;
+const FORGE_OBJECTIVE = 111;
 const KEYMAP = {
   ArrowUp: K.up, KeyW: K.up, ArrowDown: K.down, KeyS: K.down, ArrowLeft: K.left, KeyA: K.left, ArrowRight: K.right, KeyD: K.right,
   KeyF: K.a, Enter: K.a, NumpadEnter: K.a,
@@ -211,6 +223,8 @@ const KEYMAP = {
 let touchBits = 0;
 let latchBits = 0; // presses that happened since the last frame (so quick taps are never lost)
 let mouseBits = 0;
+let objectiveCode = 0;
+let forgeTapAim = false;
 const mouse = { x: 0, y: 0, in: false };
 const joy = { x: 0, y: 0 };
 function keyBits() {
@@ -387,6 +401,7 @@ addEventListener('keydown', withResumeCamera((e) => {
   if (state.dexOpen || state.menuOpen) return;
   if (state.itemOpen) { if (['KeyF', 'Enter', 'Space'].includes(e.code)) ItemGet.close(e); return; }
   if (state.dialogOpen) { if (['KeyF', 'Enter', 'Space', 'NumpadEnter'].includes(e.code)) Dialog.advance(e); return; }
+  if (KEYMAP[e.code] & MOVEMENT) forgeTapAim = false;
   keys.add(e.code);
   latchBits |= KEYMAP[e.code] || 0;
 }));
@@ -394,7 +409,7 @@ addEventListener('keyup', (e) => {
   keys.delete(e.code);
   if (e.code === 'Escape') escapeUnlockUntil = 0;
 });
-addEventListener('blur', () => { keys.clear(); mouseBits = 0; });
+addEventListener('blur', () => { keys.clear(); mouseBits = 0; forgeTapAim = false; });
 // mouse: aim with the cursor, left = gas gun, right = spark, wheel = zoom
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true; } });
@@ -408,6 +423,7 @@ canvas.addEventListener('pointerdown', withResumeCamera((e) => {
   if (e.pointerType !== 'mouse') return;
   initSound();
   touchCamera = false;
+  forgeTapAim = false;
   mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
   if (state.itemOpen) { ItemGet.close(e); return; }
   if (state.dialogOpen) { Dialog.advance(e); return; }
@@ -437,12 +453,20 @@ function sendAim() {
   const crosshair = mouseLook && (locked || touchCamera);
   $('crosshair').classList.toggle('off', !crosshair);
   $('mouseLookHint').classList.toggle('off', !(mouseLook && !locked && (!isTouch || hasMouse.matches)));
-  ex.set_aim_mode?.(crosshair ? (locked ? 1 : 2) : 0);
+  ex.set_aim_mode?.(touchCamera && !locked ? 2 : crosshair ? 1 : 0);
   document.body.classList.toggle('aiming', active && mouse.in && !crosshair);
   const lw = state.low.w, lh = state.low.h;
   if (crosshair) {
     ex.aim(0, (0.42 - 0.5) * lh, 1);
     return;
+  }
+  if (joy.x || joy.y) forgeTapAim = false;
+  if (active && touchCamera && !thirdPerson() && forgeTapAim && state.sel === 0 && ((touchBits | latchBits) & K.gas)) {
+    const point = forgeScreenPoint(-1);
+    if (point) {
+      ex.aim(point[0], point[1], 1);
+      return;
+    }
   }
   const r = canvas.getBoundingClientRect();
   const x = (mouse.x - r.left) / r.width * lw - lw / 2;
@@ -598,6 +622,7 @@ if (isTouch) {
 
 function setupTouchOrbit() {
   const fingers = new Map();
+  let forgeTap;
   const pinchSpan = () => {
     const [a, b] = fingers.values();
     return Math.hypot(a.x - b.x, a.y - b.y);
@@ -608,6 +633,17 @@ function setupTouchOrbit() {
   }, true);
   canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch') return;
+    if (!thirdPerson() && objectiveCode === FORGE_OBJECTIVE && cameraPlayable()) {
+      forgeTapAim = false;
+      const point = forgeScreenPoint(7);
+      const r = canvas.getBoundingClientRect();
+      if (point && Math.hypot(
+        e.clientX - r.left - (point[0] / state.low.w + 0.5) * r.width,
+        e.clientY - r.top - (point[1] / state.low.h + 0.5) * r.height,
+      ) <= 24) {
+        forgeTap = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }
+    }
     if (!fingers.size && tryFloatingStick(e)) return;
     if (!canOrbit() || fingers.size >= 2) return;
     canvas.setPointerCapture(e.pointerId);
@@ -628,8 +664,17 @@ function setupTouchOrbit() {
       if (dx || dy) ex.cam_orbit(dx * radiansPerPixel, -dy * radiansPerPixel * 180 / Math.PI);
     }
   });
-  const end = (e) => fingers.delete(e.pointerId);
-  canvas.addEventListener('pointerup', end);
+  const end = (e) => {
+    fingers.delete(e.pointerId);
+    if (forgeTap?.id === e.pointerId) forgeTap = undefined;
+  };
+  canvas.addEventListener('pointerup', (e) => {
+    if (forgeTap?.id === e.pointerId) {
+      forgeTapAim = cameraPlayable() && !thirdPerson() && objectiveCode === FORGE_OBJECTIVE &&
+        Math.hypot(e.clientX - forgeTap.x, e.clientY - forgeTap.y) <= 12;
+    }
+    end(e);
+  });
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('lostpointercapture', end);
 }
@@ -752,7 +797,7 @@ const Dialog = {
     $('dlgName').style.background = s.c;
     const pt = $('dlgPortrait');
     pt.classList.toggle('sign', !!s.sign);
-    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp?v=5922964`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
+    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp?v=d160a43`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
     else { $('dlgImg').style.display = 'none'; $('dlgInitial').textContent = s.i || ''; pt.style.background = s.sign ? '#e8d2a6' : s.c; }
     if (s.sign) { $('dlgInitial').innerHTML = '<svg width="70" height="70" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="7" fill="#c9965a" stroke="#7a5230"/><rect x="7" y="10" width="2" height="5" fill="#7a5230"/><rect x="4" y="5" width="8" height="1" fill="#7a5230"/><rect x="4" y="7" width="6" height="1" fill="#7a5230"/></svg>'; }
     $('dlgText').textContent = '';
@@ -803,7 +848,7 @@ const ItemGet = {
     state.itemOpen = true;
     releaseCameraLock();
     Dialog.close();
-    $('igImg').src = `assets/art/${d.img}.webp?v=5922964`;
+    $('igImg').src = `assets/art/${d.img}.webp?v=d160a43`;
     document.querySelector('.ig-top').textContent = g >= 5 ? '새 도구를 얻었다!' : '기체 캡슐을 얻었다!';
     $('igName').textContent = d.name;
     $('igSym').textContent = d.sym;
@@ -888,17 +933,23 @@ function onUi(k, a, b, s) {
     }
     case 5: {
       const el = $('objective');
-      if (!s) { el.classList.add('hide'); break; }
+      const text = $('objText');
+      if (objectiveCode !== a) forgeTapAim = false;
+      objectiveCode = a;
+      if (!s) { el.classList.add('hide'); delete text.dataset.objective; break; }
       el.classList.remove('hide');
-      $('objText').textContent = touchControlText(s);
-      el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+      text.textContent = touchControlText(s) + (a === FORGE_OBJECTIVE ? (b < 0 ? ' · 화덕 가까이' : ` · ${b}/10초`) : '');
+      if (text.dataset.objective !== s) {
+        text.dataset.objective = s;
+        el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+      }
       break;
     }
     case 6: {
       state.stamps |= 1 << a;
       const [g, u] = STAMPS[a];
       const el = $('stamp');
-      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp?v=5922964" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
+      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp?v=d160a43" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
       el.classList.add('show');
       clearTimeout(stampT); stampT = setTimeout(() => el.classList.remove('show'), 3600);
       break;
@@ -1006,7 +1057,7 @@ function buildDex() {
       if (ok) n++;
       return `<li class="${ok ? 'ok' : 'no'}">${ok ? u : '???'}</li>`;
     }).join('');
-    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp?v=5922964" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
+    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp?v=d160a43" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
   }).join('');
   $('dexCards').innerHTML = html;
   $('dexCount').textContent = `쓰임새 ${n} / 11`;
@@ -1155,6 +1206,16 @@ function groundHeight(U, x, y) {
 function cameraPoint(x, y, z) {
   const offset = ex.project_world(x, y, z);
   return Array.from(new Float32Array(mem.buffer, offset, 3));
+}
+
+// In the overhead touch view a tap on the model can select the forge, even
+// when the player is still facing Bolt. Keep aiming at its world position.
+function forgeScreenPoint(height) {
+  if (!ex.stat(14)) return null;
+  const x = ex.stat(12), y = ex.stat(13);
+  const U = new Float32Array(mem.buffer, ex.uni_ptr(), 13);
+  const point = cameraPoint(x, y, groundHeight(U, x, y) + height);
+  return point[2] ? point : null;
 }
 
 function updateGoalMarker(U, goal) {
@@ -1641,6 +1702,7 @@ $('menu').addEventListener('click', withResumeCamera((e) => {
   if (m === 'help') openHelp();
   if (m === 'camera') {
     const mode = thirdPerson() ? 1 : 0;
+    forgeTapAim = false;
     ex.set_cam_mode?.(mode);
     withStorage((storage) => storage.setItem(CAM_KEY, mode === 1 ? 'top' : '3p'));
     updateCameraMenu();
@@ -1651,7 +1713,12 @@ $('menu').addEventListener('click', withResumeCamera((e) => {
     updateCameraMenu();
   }
   if (m === 'restart') {
-    if (confirm('처음부터 다시 시작할까요? 지금까지의 탐험 기록이 지워져요.')) { clearSave(); location.reload(); }
+    if (confirm('처음부터 다시 시작할까요? 지금까지의 탐험 기록이 지워져요.')) {
+      // The outgoing page can still receive a save event while it reloads.
+      restarting = true;
+      clearSave();
+      location.reload();
+    }
   }
 }));
 function openHelp() {
@@ -1801,7 +1868,7 @@ async function drawCard(fav, stamps) {
   ctx.fillStyle = '#fff'; ctx.font = F(46); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('기체섬 탐험 인증서', W / 2, 97);
   // mascot
-  const im = await loadImg(`assets/art/${g.img}.webp?v=5922964`);
+  const im = await loadImg(`assets/art/${g.img}.webp?v=d160a43`);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
   ctx.fillStyle = '#fff'; rr(ctx, W / 2 - 185, 166, 370, 370, 54); ctx.fill(); ctx.restore();
   if (im) { ctx.save(); rr(ctx, W / 2 - 172, 179, 344, 344, 44); ctx.clip(); ctx.drawImage(im, W / 2 - 172, 179, 344, 344); ctx.restore(); }
