@@ -1,4 +1,4 @@
-import { CAMERA_UNIFORMS, Renderer } from './gl.js?v=d160a43';
+import { CAMERA_UNIFORMS, Renderer } from './gl.js?v=bb30a77';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -124,8 +124,8 @@ const SPK = [
   { n: '옷가게 주인 실비', img: null, c: '#97517d', i: '실' },
 ];
 // preload portraits
-SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp?v=d160a43`; } });
-GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp?v=d160a43`; });
+SPK.forEach((s) => { if (s.img) { const im = new Image(); im.src = `assets/art/${s.img}.webp?v=bb30a77`; } });
+GAS.forEach((g) => { const im = new Image(); im.src = `assets/art/${g.img}.webp?v=bb30a77`; });
 
 // ------------------------------------------------------------------ engine
 const canvas = $('gl');
@@ -152,7 +152,7 @@ function playMusic(id) {
   snd?.music(id);
 }
 function loadSound() {
-  import('./audio.js?v=d160a43').then(({ Sound }) => {
+  import('./audio.js?v=bb30a77').then(({ Sound }) => {
     snd = new Sound(soundPreferences);
     if (pendingSong != null) snd.music(pendingSong);
     if (earlySoundContext) {
@@ -179,7 +179,7 @@ const imports = {
 };
 
 async function boot() {
-  const res = await fetch('game.wasm?v=d160a43');
+  const res = await fetch('game.wasm?v=bb30a77');
   const buf = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(buf, imports);
   ex = instance.exports;
@@ -797,7 +797,7 @@ const Dialog = {
     $('dlgName').style.background = s.c;
     const pt = $('dlgPortrait');
     pt.classList.toggle('sign', !!s.sign);
-    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp?v=d160a43`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
+    if (s.img) { $('dlgImg').src = `assets/art/${s.img}.webp?v=bb30a77`; $('dlgImg').style.display = ''; $('dlgInitial').textContent = ''; pt.style.background = '#fff'; }
     else { $('dlgImg').style.display = 'none'; $('dlgInitial').textContent = s.i || ''; pt.style.background = s.sign ? '#e8d2a6' : s.c; }
     if (s.sign) { $('dlgInitial').innerHTML = '<svg width="70" height="70" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="7" fill="#c9965a" stroke="#7a5230"/><rect x="7" y="10" width="2" height="5" fill="#7a5230"/><rect x="4" y="5" width="8" height="1" fill="#7a5230"/><rect x="4" y="7" width="6" height="1" fill="#7a5230"/></svg>'; }
     $('dlgText').textContent = '';
@@ -848,7 +848,7 @@ const ItemGet = {
     state.itemOpen = true;
     releaseCameraLock();
     Dialog.close();
-    $('igImg').src = `assets/art/${d.img}.webp?v=d160a43`;
+    $('igImg').src = `assets/art/${d.img}.webp?v=bb30a77`;
     document.querySelector('.ig-top').textContent = g >= 5 ? '새 도구를 얻었다!' : '기체 캡슐을 얻었다!';
     $('igName').textContent = d.name;
     $('igSym').textContent = d.sym;
@@ -949,7 +949,7 @@ function onUi(k, a, b, s) {
       state.stamps |= 1 << a;
       const [g, u] = STAMPS[a];
       const el = $('stamp');
-      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp?v=d160a43" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
+      el.innerHTML = `<img src="assets/art/${GAS[g].img}.webp?v=bb30a77" alt=""><div class="st-t">기체 도감에 기록했어요!</div><div class="st-b" style="color:${GAS[g].c}">${GAS[g].name}</div><div>${GAS[g].uses[u]}</div>`;
       el.classList.add('show');
       clearTimeout(stampT); stampT = setTimeout(() => el.classList.remove('show'), 3600);
       break;
@@ -1057,7 +1057,7 @@ function buildDex() {
       if (ok) n++;
       return `<li class="${ok ? 'ok' : 'no'}">${ok ? u : '???'}</li>`;
     }).join('');
-    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp?v=d160a43" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
+    return `<div class="dcard ${has ? '' : 'lock'}" style="--c:${g.c}"><img src="assets/art/${g.img}.webp?v=bb30a77" alt=""><h3>${has ? g.name : '???'} <span class="sym">${has ? g.sym : '?'}</span></h3><p>${has ? g.prop : '아직 만나지 못한 기체예요.'}</p><ul>${lis}</ul></div>`;
   }).join('');
   $('dexCards').innerHTML = html;
   $('dexCount').textContent = `쓰임새 ${n} / 11`;
@@ -1868,7 +1868,7 @@ async function drawCard(fav, stamps) {
   ctx.fillStyle = '#fff'; ctx.font = F(46); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('기체섬 탐험 인증서', W / 2, 97);
   // mascot
-  const im = await loadImg(`assets/art/${g.img}.webp?v=d160a43`);
+  const im = await loadImg(`assets/art/${g.img}.webp?v=bb30a77`);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
   ctx.fillStyle = '#fff'; rr(ctx, W / 2 - 185, 166, 370, 370, 54); ctx.fill(); ctx.restore();
   if (im) { ctx.save(); rr(ctx, W / 2 - 172, 179, 344, 344, 44); ctx.clip(); ctx.drawImage(im, W / 2 - 172, 179, 344, 344); ctx.restore(); }
